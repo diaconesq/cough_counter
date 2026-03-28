@@ -1,0 +1,137 @@
+prd_id: cough-counter-prd
+version: 0.1.0
+status: draft
+user_stories:
+  - as_a: user
+    i_want: my phone to count coughs continuously in the background
+    so_that: I can track cough frequency without manual logging
+  - as_a: user
+    i_want: to review and correct detected cough events
+    so_that: my daily counts remain accurate
+  - as_a: user
+    i_want: daily summaries and event-level timestamps stored on device
+    so_that: I can inspect patterns over time privately
+scope:
+  in_scope:
+    - Android app built with Kotlin using modular clean-ish architecture
+    - Continuous cough monitoring via foreground service with persistent notification
+    - On-device cough detection using MVP heuristic-first DSP pipeline
+    - Local persistence with Room for event timestamps and daily aggregate counts
+    - Manual correction flows to edit or delete detected cough events
+    - Reliability handling for service restarts, permission loss, and battery constraints
+    - Explicit blocked-state UX when monitoring cannot run
+  out_of_scope:
+    - Cloud sync, account system, or cross-device data sharing
+    - Clinical diagnosis or medical advice
+    - iOS or wearable platform support
+    - Production ML training pipeline or remote model updates
+acceptance_criteria:
+  - criterion: Monitoring can run for 24 hours in foreground-service mode with persistent notification visible while active.
+    verification: Instrumented test plus manual soak run on supported Android device confirms service stays active and records events while app UI is closed.
+  - criterion: When cough-like audio is detected, an event timestamp is stored and the corresponding daily count increments within 2 seconds.
+    verification: End-to-end test with synthetic audio injections validates timestamp row creation and daily aggregate update latency.
+  - criterion: User can edit an event timestamp or delete an event, and daily totals recalculate correctly.
+    verification: UI test suite performs edit and delete operations and asserts expected daily counts and event list values.
+  - criterion: If required permissions are denied or microphone access is unavailable, app enters blocked state with actionable guidance.
+    verification: Permission-state tests validate blocked-state screen content, CTA behavior, and prevention of silent monitoring failure.
+  - criterion: All recorded data remains local to device with no outbound network sync.
+    verification: Static config review plus network inspection during runtime shows no sync endpoints or upload traffic.
+needs_clarification:
+  - question: What is the minimum Android API level target for initial release?
+    context: Permissions, foreground-service behavior, and battery-management APIs differ significantly by API level.
+    impact: Affects compatibility matrix, permission flow design, and test coverage requirements.
+  - question: Under what exact constraints should monitoring auto-resume after reboot?
+    context: OEM battery policies and user settings may block BOOT_COMPLETED and background starts.
+    impact: Determines reliability strategy, user expectations, and fallback UX for manual restart.
+  - question: What uptime SLA should be committed for continuous monitoring?
+    context: 24/7 background behavior is constrained by OS power management and device-specific policies.
+    impact: Defines measurable reliability targets, alerting thresholds, and acceptance test pass/fail gates.
+features:
+  - name: Continuous Background Monitoring
+    overview: Foreground microphone service captures audio continuously with persistent notification and lifecycle recovery hooks.
+    status: planned
+  - name: On-Device Cough Detection MVP
+    overview: Heuristic DSP detector identifies cough candidates; architecture allows optional later tiny TFLite confirmer.
+    status: planned
+  - name: Local Event and Daily Data Store
+    overview: Room schema stores event timestamps and daily counts, with query surfaces for timeline and summaries.
+    status: planned
+  - name: Event Correction UX
+    overview: User-facing flows support editing or deleting detected events with immediate aggregate recalculation.
+    status: planned
+  - name: Blocked-State Reliability UX
+    overview: Explicit states and guidance handle permission loss, service termination, and device policy restrictions.
+    status: planned
+state_machines:
+  - name: MonitoringServiceLifecycle
+    states:
+      - stopped
+      - starting
+      - monitoring
+      - blocked
+      - recovering
+    transitions:
+      - from: stopped
+        to: starting
+        trigger: user_taps_start
+      - from: starting
+        to: monitoring
+        trigger: permissions_granted_and_service_bound
+      - from: starting
+        to: blocked
+        trigger: missing_permission_or_mic_unavailable
+      - from: monitoring
+        to: recovering
+        trigger: service_killed_or_process_restart
+      - from: recovering
+        to: monitoring
+        trigger: restart_successful
+      - from: recovering
+        to: blocked
+        trigger: restart_blocked_by_system_policy
+      - from: blocked
+        to: starting
+        trigger: user_resolves_blocker_and_retries
+      - from: monitoring
+        to: stopped
+        trigger: user_taps_stop
+  - name: DetectionEventLifecycle
+    states:
+      - candidate_detected
+      - confirmed
+      - user_edited
+      - user_deleted
+    transitions:
+      - from: candidate_detected
+        to: confirmed
+        trigger: dsp_threshold_passed
+      - from: confirmed
+        to: user_edited
+        trigger: user_edits_timestamp
+      - from: confirmed
+        to: user_deleted
+        trigger: user_deletes_event
+      - from: user_edited
+        to: confirmed
+        trigger: edit_saved
+errors:
+  - code: PERMISSION_DENIED_AUDIO
+    message: Microphone permission is required to start cough monitoring.
+  - code: FOREGROUND_SERVICE_START_FAILED
+    message: Monitoring service could not start in foreground mode.
+  - code: MICROPHONE_UNAVAILABLE
+    message: Microphone is currently unavailable; close other apps using audio and retry.
+  - code: STORAGE_WRITE_FAILED
+    message: Could not save cough event locally. Please retry.
+  - code: AUTO_RESUME_BLOCKED
+    message: Automatic monitoring resume is restricted by device settings.
+decisions:
+  - decision: Use Kotlin Android app with modular clean-ish architecture and Room persistence.
+    rationale: Balances maintainability and delivery speed for a complex background-reliability workload.
+  - decision: Ship heuristic-first DSP detection in MVP with optional tiny TFLite confirmer later.
+    rationale: Reduces initial complexity while preserving an upgrade path for precision improvements.
+  - decision: Keep all user data personal-only on device with no cloud sync.
+    rationale: Meets privacy intent and simplifies compliance and operations for initial release.
+changes:
+  - version: 0.1.0
+    change: Initial draft PRD created from plan context, clarifications, and research highlights.

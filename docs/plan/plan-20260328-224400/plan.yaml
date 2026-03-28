@@ -1,0 +1,493 @@
+plan_id: plan-20260328-224400
+objective: Build an Android app that listens continuously and counts coughs
+created_at: 2026-03-28T22:44:00Z
+created_by: gem-planner
+status: pending_approval
+research_confidence: low
+
+plan_metrics:
+  wave_1_task_count: 3
+  total_dependencies: 20
+  risk_score: medium
+
+tldr: |
+  Phase 2 replan prioritizes early detection confidence by front-loading DSP specification,
+  pipeline implementation, and measurable accuracy/latency validation before lifecycle hardening.
+  Foreground/background reliability, reboot/recovery behavior, and blocked-state UX are deferred
+  to later waves while preserving on-device-only privacy and correction-safe data integrity.
+
+open_questions:
+  - Minimum supported Android API level must be finalized before production hardening.
+  - Auto-resume behavior after reboot under OEM restrictions needs product policy lock.
+  - Uptime SLA target (best effort vs explicit threshold) must be set for acceptance gate.
+
+pre_mortem:
+  overall_risk_level: medium
+  critical_failure_modes:
+    - scenario: Foreground service is killed repeatedly by OEM battery policies, breaking continuous monitoring.
+      likelihood: medium
+      impact: critical
+      mitigation: Implement resilient recovery paths, blocked-state UX, and OEM-specific guidance with manual restart CTA.
+    - scenario: DSP heuristic overcounts non-cough impulses, reducing trust in daily totals.
+      likelihood: medium
+      impact: high
+      mitigation: Tune thresholds with offline test corpus, add refractory windows, and provide correction UX.
+    - scenario: Permission or microphone loss occurs silently while app appears active.
+      likelihood: medium
+      impact: high
+      mitigation: Centralize health checks and force blocked state with persistent actionable notification.
+    - scenario: Edit/delete correction logic causes aggregate drift from event table truth.
+      likelihood: low
+      impact: high
+      mitigation: Use transactional recount-from-events logic and invariant tests after each mutation.
+  assumptions:
+    - User accepts persistent notification while monitoring is active.
+    - On-device processing is sufficient for MVP accuracy expectations.
+    - No cloud/off-device synchronization is required for this release.
+
+implementation_specification:
+  code_structure: Modular clean-ish architecture with app, domain, data, and monitoring feature modules; foreground service orchestrates capture->detect->persist pipeline.
+  affected_areas:
+    - app/src/main/java/.../monitoring
+    - app/src/main/java/.../detection
+    - app/src/main/java/.../data
+    - app/src/main/java/.../ui
+    - app/src/androidTest
+    - app/src/test
+  component_details:
+    - component: MonitoringForegroundService
+      responsibility: Maintain 24/7 microphone monitoring lifecycle, notification, recovery, and blocked-state transitions.
+      interfaces:
+        - startMonitoring()
+        - stopMonitoring()
+        - observeMonitoringState()
+    - component: DspCoughDetector
+      responsibility: Convert audio frames into cough-event candidates with heuristic-first DSP and refractory logic.
+      interfaces:
+        - processAudioFrame(frame)
+        - observeDetectionEvents()
+    - component: CoughEventRepository
+      responsibility: Persist event timestamps and daily aggregates; enforce correction-safe recounting.
+      interfaces:
+        - insertEvent(timestamp)
+        - editEvent(eventId, timestamp)
+        - deleteEvent(eventId)
+        - getDailyCount(date)
+    - component: MonitoringBlockedStateCoordinator
+      responsibility: Detect and expose blocked reasons (permission/mic/service restrictions) with recovery actions.
+      interfaces:
+        - evaluateBlockers()
+        - observeBlockedState()
+    - component: HistoryAndCorrectionUI
+      responsibility: Display event timeline and daily summaries; support edit/delete corrections.
+      interfaces:
+        - renderDailySummary()
+        - renderEventTimeline()
+        - submitEventCorrection()
+  dependencies:
+    - component: MonitoringForegroundService
+      relationship: consumes DspCoughDetector events and calls CoughEventRepository for persistence
+    - component: MonitoringForegroundService
+      relationship: queries MonitoringBlockedStateCoordinator to enforce safe run states
+    - component: HistoryAndCorrectionUI
+      relationship: reads/writes via CoughEventRepository and reflects recalculated totals
+  integration_points:
+    - Android foreground service + persistent notification APIs
+    - Runtime permissions and microphone availability callbacks
+    - Room database transactions for event + aggregate consistency
+    - Instrumented tests for lifecycle recovery and blocked-state behavior
+
+contracts:
+  - from_task: T1
+    to_task: T5
+    interface: Reliability policy and API support matrix defining service/restart constraints
+    format: markdown checklist + acceptance mapping
+  - from_task: T2
+    to_task: T6
+    interface: DSP feature/threshold specification with refractory and debounce rules
+    format: detector spec doc + threshold table
+  - from_task: T3
+    to_task: T7
+    interface: Event/daily schema plus correction recount invariants
+    format: schema contract + invariant list
+  - from_task: T4
+    to_task: T5
+    interface: Privacy/network guardrails and security controls for background microphone processing
+    format: security checklist
+  - from_task: T5
+    to_task: T8
+    interface: Stable monitoring service state outputs and lifecycle hooks
+    format: state contract + callback signatures
+  - from_task: T6
+    to_task: T8
+    interface: Detection event stream contract
+    format: event payload schema
+  - from_task: T7
+    to_task: T9
+    interface: Query/mutation API for history and corrections
+    format: repository interface
+  - from_task: T7
+    to_task: T10
+    interface: Stable detection-to-storage integration points for measurable validation execution
+    format: test harness contract
+  - from_task: T8
+    to_task: T11
+    interface: Runtime architecture and data-flow evidence for privacy/security review
+    format: architecture notes + trace points
+  - from_task: T7
+    to_task: T10
+    interface: Detection-to-persistence latency telemetry points (detected_at, persisted_at, daily_count_updated_at)
+    format: latency probe schema + instrumentation hook contract
+  - from_task: T6
+    to_task: T10
+    interface: Detector output stream and synthetic injection hooks for early validation harness
+    format: validation harness contract
+  - from_task: T7
+    to_task: T10
+    interface: Persisted event timing surfaces required for latency assertions
+    format: telemetry contract
+  - from_task: T5
+    to_task: T13
+    interface: Service lifecycle and blocked-state outputs for deferred reliability validation
+    format: reliability test contract
+  - from_task: T8
+    to_task: T13
+    interface: Recovery-path integration hooks for restart/resume test scenarios
+    format: recovery validation contract
+
+tasks:
+  - task_id: T1
+    title: Finalize Android reliability envelope and lifecycle policy
+    agent: gem-researcher
+    status: pending
+    wave: 4
+    dependencies:
+      - T10
+    files_targets:
+      - docs/architecture/reliability-policy.md
+      - docs/architecture/api-level-matrix.md
+    conflicts_with:
+      - T5
+      - T8
+    estimated_lines: 140
+    verification:
+      - Verify reliability policy defines lifecycle expectations for foreground service start, restart, blocked state, and manual recovery.
+      - Verify API-level matrix captures behavior differences that impact monitoring continuity and notification/service constraints.
+    acceptance_criteria_refs:
+      - AC1
+      - AC4
+    review_security_sensitive: false
+
+  - task_id: T2
+    title: Define heuristic DSP cough detection specification
+    agent: gem-researcher
+    status: pending
+    wave: 1
+    dependencies: []
+    files_targets:
+      - docs/detection/dsp-spec.md
+      - docs/detection/thresholds.yaml
+    conflicts_with:
+      - T6
+      - T8
+    estimated_lines: 180
+    verification:
+      - Verify DSP spec defines candidate detection thresholds, refractory/debounce behavior, and expected event emission semantics.
+      - Verify threshold configuration includes testable parameter ranges and tuning guidance for synthetic validation corpus.
+    acceptance_criteria_refs:
+      - AC2
+    review_security_sensitive: false
+
+  - task_id: T3
+    title: Specify local data model and correction invariants
+    agent: gem-implementer
+    status: pending
+    wave: 1
+    dependencies: []
+    files_targets:
+      - app/src/main/java/.../data
+      - docs/data/event-daily-contract.md
+    conflicts_with:
+      - T7
+      - T8
+      - T9
+    estimated_lines: 220
+    verification:
+      - Verify event and daily aggregate schema supports timestamp edits, deletes, and deterministic recount behavior.
+      - Verify documented invariants ensure daily totals are derived consistently from event-table truth.
+    acceptance_criteria_refs:
+      - AC2
+      - AC3
+    review_security_sensitive: false
+
+  - task_id: T4
+    title: Define privacy and security guardrails for on-device-only operation
+    agent: gem-reviewer
+    status: pending
+    wave: 1
+    dependencies: []
+    files_targets:
+      - docs/security/privacy-threat-model.md
+      - docs/security/network-egress-policy.md
+    conflicts_with:
+      - T5
+      - T11
+    estimated_lines: 130
+    verification:
+      - Verify threat model covers microphone access, local persistence, and background execution attack surfaces.
+      - Verify network-egress policy explicitly prohibits outbound sync/upload paths for recorded data.
+    acceptance_criteria_refs:
+      - AC5
+    review_security_sensitive: true
+
+  - task_id: T5
+    title: Implement resilient foreground monitoring service with blocked-state UX hooks
+    agent: gem-implementer
+    status: pending
+    wave: 5
+    dependencies:
+      - T1
+      - T4
+      - T10
+    files_targets:
+      - app/src/main/java/.../monitoring
+      - app/src/main/AndroidManifest.xml
+      - app/src/main/java/.../notification
+    conflicts_with:
+      - T4
+      - T8
+      - T11
+    estimated_lines: 280
+    verification:
+      - Verify foreground service starts with persistent notification and remains active when app UI is backgrounded/closed.
+      - Verify blocked-state transitions trigger on permission/microphone/service failures with actionable recovery path.
+      - Verify PERMISSION_DENIED_AUDIO is emitted when runtime microphone permission is denied and monitoring remains blocked until explicit user recovery action.
+      - Verify FOREGROUND_SERVICE_START_FAILED is emitted when service start/precondition checks fail and user-facing retry guidance is shown.
+      - Verify MICROPHONE_UNAVAILABLE is emitted when microphone resource becomes unavailable while monitoring and foreground state transitions to blocked.
+    acceptance_criteria_refs:
+      - AC1
+      - AC4
+    error_code_refs:
+      - PERMISSION_DENIED_AUDIO
+      - FOREGROUND_SERVICE_START_FAILED
+      - MICROPHONE_UNAVAILABLE
+    review_security_sensitive: true
+
+  - task_id: T6
+    title: Implement DSP detection pipeline and event emission
+    agent: gem-implementer
+    status: pending
+    wave: 2
+    dependencies:
+      - T2
+    files_targets:
+      - app/src/main/java/.../detection
+      - app/src/test/java/.../detection
+    conflicts_with:
+      - T2
+      - T8
+    estimated_lines: 260
+    verification:
+      - Verify detector emits normalized cough-event candidates from audio frames according to DSP spec.
+      - Verify unit tests cover threshold crossing, refractory windows, and false-positive suppression edge cases.
+    acceptance_criteria_refs:
+      - AC2
+    review_security_sensitive: false
+
+  - task_id: T7
+    title: Implement Room persistence and correction-safe daily recounting
+    agent: gem-implementer
+    status: pending
+    wave: 2
+    dependencies:
+      - T3
+    files_targets:
+      - app/src/main/java/.../data
+      - app/src/test/java/.../data
+    conflicts_with:
+      - T3
+      - T8
+      - T9
+    estimated_lines: 280
+    verification:
+      - Verify event insert writes timestamp row and daily aggregate increment/update occur transactionally.
+      - Verify edit/delete operations trigger recount logic and preserve aggregate consistency invariants.
+      - Verify STORAGE_WRITE_FAILED is emitted on repository/database write failures and no partial aggregate drift is committed.
+    acceptance_criteria_refs:
+      - AC2
+      - AC3
+    error_code_refs:
+      - STORAGE_WRITE_FAILED
+    review_security_sensitive: false
+
+  - task_id: T8
+    title: Integrate monitoring, detection, and storage with recovery workflows
+    agent: gem-implementer
+    status: pending
+    wave: 6
+    dependencies:
+      - T5
+      - T6
+      - T7
+    files_targets:
+      - app/src/main/java/.../monitoring
+      - app/src/main/java/.../domain
+      - app/src/androidTest/java/.../integration
+    conflicts_with:
+      - T5
+      - T6
+      - T7
+      - T9
+      - T10
+      - T11
+    estimated_lines: 300
+    verification:
+      - Verify integrated pipeline persists cough events and updates daily counts during continuous monitoring sessions.
+      - Verify recovery workflow reconnects detector and persistence path after service restart without silent failure.
+      - Verify latency probes expose detected_at, persisted_at, and daily_count_updated_at for downstream SLA validation.
+      - Verify AUTO_RESUME_BLOCKED is emitted when automatic resume cannot be completed after restart/reboot constraints and blocked-state remediation guidance is surfaced.
+    acceptance_criteria_refs:
+      - AC1
+      - AC2
+      - AC4
+    error_code_refs:
+      - AUTO_RESUME_BLOCKED
+    review_security_sensitive: true
+
+  - task_id: T9
+    title: Deliver event correction and daily summary user flows
+    agent: gem-implementer
+    status: pending
+    wave: 4
+    dependencies:
+      - T7
+    files_targets:
+      - app/src/main/java/.../ui/history
+      - app/src/main/java/.../ui/correction
+      - app/src/androidTest/java/.../ui
+    conflicts_with:
+      - T7
+      - T8
+      - T10
+    estimated_lines: 250
+    verification:
+      - Verify UI allows edit and delete of detected events with immediate reflected changes in timeline and daily totals.
+      - Verify UI tests assert recalculated daily counts and event list integrity after correction actions.
+    acceptance_criteria_refs:
+      - AC3
+    review_security_sensitive: false
+
+  - task_id: T10
+    title: Execute early detection validation for accuracy and latency
+    agent: gem-browser-tester
+    status: pending
+    wave: 3
+    dependencies:
+      - T6
+      - T7
+    files_targets:
+      - app/src/androidTest
+      - docs/qa/soak-test-report-template.md
+    conflicts_with:
+      - T8
+      - T9
+    estimated_lines: 220
+    verification:
+      - Verify detection harness evaluates synthetic cough and non-cough samples and reports precision/recall metrics for threshold tuning decisions.
+      - Verify measurable latency protocol: inject >=100 synthetic cough events, capture detected_at/persisted_at/daily_count_updated_at, and assert p95(daily_count_updated_at - detected_at) <= 2.0s with 100% of samples <= 2.5s.
+      - Verify STORAGE_WRITE_FAILED is asserted by fault-injected persistence failure scenarios and monitoring remains safe without silent data loss.
+    acceptance_criteria_refs:
+      - AC2
+      - AC3
+    error_code_refs:
+      - STORAGE_WRITE_FAILED
+    review_security_sensitive: false
+
+  - task_id: T11
+    title: Perform security and privacy verification for local-only data guarantees
+    agent: gem-reviewer
+    status: pending
+    wave: 7
+    dependencies:
+      - T8
+      - T9
+      - T4
+    files_targets:
+      - docs/security/review-report.md
+      - app/src/main/AndroidManifest.xml
+      - app/src/main/java/.../network
+    conflicts_with:
+      - T5
+      - T8
+      - T4
+    estimated_lines: 170
+    verification:
+      - Verify runtime/network inspection confirms no outbound sync/upload traffic for recorded cough data.
+      - Verify manifest, permissions, and network-layer code align with local-only privacy guardrails.
+      - Verify error-path handling for PERMISSION_DENIED_AUDIO, FOREGROUND_SERVICE_START_FAILED, MICROPHONE_UNAVAILABLE, STORAGE_WRITE_FAILED, and AUTO_RESUME_BLOCKED does not bypass local-only/privacy constraints.
+    acceptance_criteria_refs:
+      - AC5
+    error_code_refs:
+      - PERMISSION_DENIED_AUDIO
+      - FOREGROUND_SERVICE_START_FAILED
+      - MICROPHONE_UNAVAILABLE
+      - STORAGE_WRITE_FAILED
+      - AUTO_RESUME_BLOCKED
+    review_security_sensitive: true
+
+  - task_id: T13
+    title: Execute deferred lifecycle reliability and blocked-state validation
+    agent: gem-browser-tester
+    status: pending
+    wave: 7
+    dependencies:
+      - T5
+      - T8
+      - T9
+    files_targets:
+      - app/src/androidTest
+      - docs/qa/soak-test-report-template.md
+    conflicts_with:
+      - T8
+      - T9
+      - T10
+    estimated_lines: 220
+    verification:
+      - Verify 24-hour foreground soak test protocol confirms service continuity, persistent notification visibility, and event recording while UI is closed.
+      - Verify blocked-state test protocol exercises permission denial and microphone unavailability with actionable guidance and no silent monitoring.
+      - Verify PERMISSION_DENIED_AUDIO and MICROPHONE_UNAVAILABLE are asserted in blocked-state test outputs with matching user guidance text.
+      - Verify FOREGROUND_SERVICE_START_FAILED and AUTO_RESUME_BLOCKED are asserted in restart/resume failure scenarios with deterministic remediation CTAs.
+    acceptance_criteria_refs:
+      - AC1
+      - AC4
+    error_code_refs:
+      - PERMISSION_DENIED_AUDIO
+      - FOREGROUND_SERVICE_START_FAILED
+      - MICROPHONE_UNAVAILABLE
+      - AUTO_RESUME_BLOCKED
+    review_security_sensitive: false
+
+  - task_id: T12
+    title: Publish implementation and operations documentation
+    agent: gem-documentation-writer
+    status: pending
+    wave: 8
+    dependencies:
+      - T13
+      - T11
+    files_targets:
+      - docs/operations/monitoring-runbook.md
+      - docs/user/corrections-guide.md
+      - docs/release/checklist.md
+    conflicts_with:
+      - T10
+      - T11
+    estimated_lines: 180
+    verification:
+      - Verify runbook documents start/stop, blocked-state recovery, and soak-test operation procedures.
+      - Verify user and release docs include correction workflow behavior and explicit local-only data guarantees.
+    acceptance_criteria_refs:
+      - AC1
+      - AC3
+      - AC5
+    review_security_sensitive: false

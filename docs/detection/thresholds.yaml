@@ -1,0 +1,162 @@
+# ============================================================
+# Cough Detection — Heuristic DSP Pipeline Thresholds
+# ============================================================
+# Version:       1.0
+# Spec:          docs/detection/dsp-spec.md
+# Used by:       T6 detection pipeline implementation
+#
+# All numeric values in this file are the single source of truth.
+# Implementations MUST NOT hard-code these values.
+# ============================================================
+
+# ------------------------------------------------------------
+# Signal framing
+# ------------------------------------------------------------
+framing:
+  sample_rate_hz: 16000          # input sample rate (Hz)
+  frame_length_samples: 320      # 20 ms @ 16 kHz
+  hop_length_samples: 160        # 10 ms @ 16 kHz  (50 % overlap)
+  frame_length_ms: 20.0
+  hop_length_ms: 10.0
+  window_function: hann          # Hann (Hanning) window
+
+# ------------------------------------------------------------
+# FFT parameters (spectral feature extraction)
+# ------------------------------------------------------------
+fft:
+  n_fft: 512                     # zero-pad frame (320 → 512) before FFT
+  n_bins_onesided: 257           # one-sided spectrum bins: n_fft/2 + 1
+  hz_per_bin: 31.25              # sample_rate_hz / n_fft
+
+# ------------------------------------------------------------
+# Adaptive noise floor (EMA)
+# ------------------------------------------------------------
+noise_floor:
+  ema_alpha: 0.01                # smoothing factor; lower = slower adaptation
+  # noise_floor[n] = alpha * rms_db[n] + (1 - alpha) * noise_floor[n-1]
+  init_strategy: first_frame     # initialise to rms_db of frame 0
+  suspend_during_event: true     # pause EMA update while event_active=True
+
+# ------------------------------------------------------------
+# Candidate trigger conditions (all four must be satisfied)
+# ------------------------------------------------------------
+trigger:
+  # Condition 1: minimum instantaneous SNR above adaptive noise floor
+  min_peak_db_above_noise_floor: 8.0    # dB
+
+  # Condition 2: minimum half-wave-rectified spectral flux (onset detector)
+  spectral_flux_min: 0.12               # normalised (0–1 scale, 257 bins)
+
+  # Condition 3: minimum band-energy ratio 500–2000 Hz
+  band_energy_ratio_500_2000hz_min: 0.35
+
+  # Condition 4: ZCR must be within this inclusive range [min, max]
+  zcr_range:
+    - 0.05    # zcr_min (crossings per sample)
+    - 0.25    # zcr_max (crossings per sample)
+
+  # Frequency band definition for BER (derived from fft.hz_per_bin)
+  band_low_hz: 500
+  band_high_hz: 2000
+  band_low_bin: 16               # round(500  / 31.25)
+  band_high_bin: 64              # round(2000 / 31.25)
+
+# ------------------------------------------------------------
+# Event collection and boundary detection
+# ------------------------------------------------------------
+event_collection:
+  # Peak search window: how far forward from onset to look for RMS peak
+  peak_search_window_frames: 8   # ceil(80 ms / 10 ms hop)
+
+  # End-of-event: RMS must drop this many dB below the peak
+  end_drop_db: 6.0
+
+  # Maximum frames to wait for decay before forcing event end
+  decay_limit_frames: 40         # ceil(400 ms / 10 ms hop)
+
+# ------------------------------------------------------------
+# Event-level validation rules (all five must pass)
+# ------------------------------------------------------------
+event_validation:
+  # R1 + R2: acceptable total event duration
+  duration_ms_range:
+    - 120     # minimum (ms) — shorter events are clicks/pops
+    - 700     # maximum (ms) — longer events are speech/sustained noise
+
+  # R3: onset must be rapid (explosive cough characteristic)
+  onset_rise_time_ms_max: 80     # ms from onset frame to peak frame
+
+  # R4: decay must exist (peak frame must not equal end frame)
+  # Enforced as: n_end > n_peak  (coded rule, no numeric parameter)
+
+  # R5: peak must exceed noise floor
+  # Enforced as: peak_snr_db > 0  (coded rule, no numeric parameter)
+
+  # Convenience derived values (informational, not used directly)
+  duration_ms_min: 120
+  duration_ms_max: 700
+  post_peak_decay_ms_max: 400    # corresponds to decay_limit_frames * hop_length_ms
+
+# ------------------------------------------------------------
+# Confidence scoring (weighted sum of four sub-scores)
+# ------------------------------------------------------------
+confidence:
+  weights:
+    peak_db:        0.35         # S1 — instantaneous SNR at peak
+    spectral_flux:  0.25         # S2 — spectral flux at onset
+    band_ratio:     0.20         # S3 — band-energy ratio 500–2000 Hz
+    duration_fit:   0.20         # S4 — proximity to ideal duration centre
+    # sum: 1.00
+
+  # Sub-score normalisation denominators
+  # S1: score = clamp((peak_snr_db - trigger.min_peak_db_above_noise_floor) / s1_range, 0, 1)
+  s1_normalisation_range_db: 12.0   # maps [8 dB, 20 dB] → [0, 1]
+
+  # S2: score = clamp((peak_flux - trigger.spectral_flux_min) / s2_range, 0, 1)
+  s2_normalisation_range: 0.38      # maps [0.12, 0.50] → [0, 1]
+
+  # S3: score = clamp((peak_ber - trigger.band_energy_ratio_500_2000hz_min) / s3_range, 0, 1)
+  s3_normalisation_range: 0.45      # maps [0.35, 0.80] → [0, 1]
+
+  # S4: triangular score centred on duration midpoint
+  s4_duration_centre_ms: 410.0      # (120 + 700) / 2
+  s4_duration_half_width_ms: 290.0  # (700 - 120) / 2
+
+# ------------------------------------------------------------
+# Accept / reject decision thresholds with hysteresis zones
+# ------------------------------------------------------------
+thresholds:
+  accept: 0.72     # confidence >= accept  → ACCEPT zone (emit event)
+  reject: 0.55     # confidence <  reject  → REJECT zone (discard)
+  # REVIEW zone:   reject <= confidence < accept  (emit flagged event)
+  # Zone order (high → low confidence): ACCEPT | REVIEW | REJECT
+
+# ------------------------------------------------------------
+# Anti-duplicate suppression
+# ------------------------------------------------------------
+anti_duplicate:
+  # Hard suppression: ignore any new trigger within this window after event END
+  suppression_window_ms: 1000   # ms (applied from event_end_time_s)
+
+  # Soft merge: merge two events if second onset is within this window of first END
+  # Note: merge window activates AFTER suppression window has elapsed
+  merge_if_within_ms: 800       # ms (applied from last_event_end_time_s)
+
+  # Merge strategy for overlapping/adjacent events
+  merge_strategy:
+    onset_s:     min             # earlier of the two onsets
+    end_s:       max             # later of the two ends
+    confidence:  max             # higher confidence wins
+    count_delta: 1               # merged pair counts as +1 to cough counter
+
+# ------------------------------------------------------------
+# Numerical stability constants
+# ------------------------------------------------------------
+numeric:
+  rms_floor: 1.0e-9              # minimum RMS before log10 (prevents -inf)
+  energy_epsilon: 1.0e-12        # added to total_energy in BER denominator
+  sample_norm: 32768.0           # int16 → float32 normalisation divisor
+
+# ============================================================
+# End of thresholds.yaml
+# ============================================================
