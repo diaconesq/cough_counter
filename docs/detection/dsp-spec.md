@@ -165,6 +165,8 @@ else:
 
 The EMA is updated on **every** frame, including frames that are eventually classified as cough events. This slightly biases the estimate upward during cough activity, which is an acceptable trade-off for implementation simplicity.
 
+> **Note (Correction):** EMA is **NOT** updated during active cough events (`event_active=true`). The hysteresis logic in §9.2 and `suspend_during_event=true` in `thresholds.yaml` are authoritative. The paragraph above describes the naive baseline; the production implementation **must** suspend EMA updates for the duration of each accepted or review-zone event to prevent cough energy from polluting the noise floor estimate.
+
 ### 5.2 Derived Quantities
 
 ```
@@ -380,7 +382,9 @@ Suppression takes priority over merge. The merge window only applies if the supp
 A successfully detected cough event produces the following output record:
 
 ```python
-CoughEvent(
+# NOTE: This DSP output type is named DetectionEvent to avoid collision with the
+# Room database entity com.coughcounter.data.model.CoughEvent.
+DetectionEvent(
     onset_time_s      : float,   # absolute time of onset frame
     peak_time_s       : float,   # absolute time of peak RMS frame
     end_time_s        : float,   # absolute time of end frame
