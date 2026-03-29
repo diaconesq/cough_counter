@@ -381,28 +381,28 @@ class BlockedStateTest {
             val state = stateHolder.state.value as MonitoringState.Blocked
 
             // Error code matches canonical string
-            assertThat(state.errorCode)
-                .named("errorCode for ${case.reason}")
+            assertWithMessage("errorCode for ${case.reason}")
+                .that(state.errorCode)
                 .isEqualTo(case.errorCode)
 
             // CTA label is non-empty
-            assertThat(state.recoveryAction.label)
-                .named("recoveryAction.label for ${case.reason}")
+            assertWithMessage("recoveryAction.label for ${case.reason}")
+                .that(state.recoveryAction.label)
                 .isNotEmpty()
 
             // Notification has at least one action button
             val notification = notificationManager.buildNotification(blocked)
-            assertThat(notification.actions)
-                .named("notification.actions for ${case.reason}")
+            assertWithMessage("notification.actions for ${case.reason}")
+                .that(notification.actions)
                 .isNotEmpty()
 
             // Notification content text is non-empty
             val content = notificationManager.buildContent(blocked)
-            assertThat(content.text)
-                .named("notification text for ${case.reason}")
+            assertWithMessage("notification text for ${case.reason}")
+                .that(content.text)
                 .isNotEmpty()
-            assertThat(content.title)
-                .named("notification title for ${case.reason}")
+            assertWithMessage("notification title for ${case.reason}")
+                .that(content.title)
                 .isNotEmpty()
         }
     }
