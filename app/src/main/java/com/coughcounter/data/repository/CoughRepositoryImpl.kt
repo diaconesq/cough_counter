@@ -10,6 +10,7 @@ import com.coughcounter.data.model.DailyCount
 import com.coughcounter.domain.EventType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
@@ -89,7 +90,7 @@ class CoughRepositoryImpl @Inject constructor(
             )
             coughEventDao.insert(event)
             val count = coughEventDao.countNonDeletedForDate(localDate, eventType.name)
-            dailyCountDao.upsertWithCount(DailyCount(localDate, eventType.name, count, nowMs))
+            dailyCountDao.upsertWithCount(DailyCount(localDate, eventType, count, nowMs))
             event
         }
     }
@@ -104,7 +105,7 @@ class CoughRepositoryImpl @Inject constructor(
             coughEventDao.softDelete(eventId, nowMs)
             val count = coughEventDao.countNonDeletedForDate(event.localDate, event.eventType.name)
             check(count >= 0) { "Recount produced negative count for ${event.localDate}" }
-            dailyCountDao.upsertWithCount(DailyCount(event.localDate, event.eventType.name, count, nowMs))
+            dailyCountDao.upsertWithCount(DailyCount(event.localDate, event.eventType, count, nowMs))
         }
     }
 
@@ -147,7 +148,7 @@ class CoughRepositoryImpl @Inject constructor(
             )
             check(originalCount >= 0) { "Recount produced negative count for ${original.localDate}" }
             dailyCountDao.upsertWithCount(
-                DailyCount(original.localDate, original.eventType.name, originalCount, nowMs)
+                DailyCount(original.localDate, original.eventType, originalCount, nowMs)
             )
 
             // Step 3b: recount new date (only if it differs from the original)
@@ -157,7 +158,7 @@ class CoughRepositoryImpl @Inject constructor(
                 )
                 check(newCount >= 0) { "Recount produced negative count for $newLocalDate" }
                 dailyCountDao.upsertWithCount(
-                    DailyCount(newLocalDate, original.eventType.name, newCount, nowMs)
+                    DailyCount(newLocalDate, original.eventType, newCount, nowMs)
                 )
             }
 
@@ -180,11 +181,13 @@ class CoughRepositoryImpl @Inject constructor(
     override fun getDailyCount(date: String, eventType: EventType): Flow<DailyCount?> =
         dailyCountDao.observeForDate(date, eventType.name)
 
-    override fun getTotalDailyCount(date: String): Flow<Int> =
-        dailyCountDao.observeForDate(date, EventType.COUGH.name)
-            .combine(dailyCountDao.observeForDate(date, EventType.THROAT_CLEAR.name)) { c, tc ->
-                (c?.count ?: 0) + (tc?.count ?: 0)
-            }
+    override fun getTotalDailyCount(date: String): Flow<Int> {
+        val flows = EventType.values().map { type ->
+            dailyCountDao.observeForDate(date, type.name)
+                .map { it?.count ?: 0 }
+        }
+        return combine(flows) { counts -> counts.sum() }
+    }
 
     override fun observeAllDailyCounts(): Flow<List<DailyCount>> =
         dailyCountDao.observeAll()

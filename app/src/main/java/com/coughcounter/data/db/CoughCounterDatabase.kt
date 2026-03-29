@@ -2,6 +2,7 @@ package com.coughcounter.data.db
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 import com.coughcounter.data.model.CoughEvent
 import com.coughcounter.data.model.DailyCount
 
@@ -24,6 +25,7 @@ import com.coughcounter.data.model.DailyCount
     version = 2,
     exportSchema = true,
 )
+@TypeConverters(Converters::class)
 abstract class CoughCounterDatabase : RoomDatabase() {
 
     /** Returns the DAO for reading and writing [CoughEvent] rows. */

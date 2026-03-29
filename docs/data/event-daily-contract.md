@@ -16,6 +16,7 @@
 | `detected_at_epoch_ms` | `INTEGER` (Long) | NO | `> 0` | Unix epoch milliseconds of when the cough was detected or manually entered. Immutable after insert. |
 | `local_date` | `TEXT` (YYYY-MM-DD) | NO | Non-blank, device local timezone | Calendar date derived from `detected_at_epoch_ms` at insert time. Used as the foreign grouping key into `daily_counts`. |
 | `source` | `TEXT` enum | NO | One of `AUTO`, `MANUAL` | Origin of the event. |
+| `event_type` | `TEXT` enum | NO | One of `COUGH`, `THROAT_CLEAR` | Type of the detected event. |
 | `confidence` | `REAL` (Float) | YES | `[0.0, 1.0]` when present | DSP confidence score. `NULL` for `MANUAL` events and legacy rows. |
 | `note` | `TEXT` | YES | Max 500 chars | Optional user annotation. |
 | `is_deleted` | `INTEGER` (Boolean) | NO | Default `0` | Soft-delete flag. `1` = logically removed. Rows are **never** physically deleted. |
@@ -25,8 +26,9 @@
 
 | Column | Type | Nullable | Constraints | Description |
 |---|---|---|---|---|
-| `local_date` | `TEXT` (YYYY-MM-DD) | NO | `PRIMARY KEY` | Calendar date; one row per day. Matches `cough_events.local_date`. |
-| `count` | `INTEGER` (Int) | NO | `>= 0` | Number of non-deleted events for this date. |
+| `local_date` | `TEXT` (YYYY-MM-DD) | NO | Part of `PRIMARY KEY (local_date, event_type)` | Calendar date; part of composite PK. Matches `cough_events.local_date`. |
+| `event_type` | `TEXT` enum | NO | Part of `PRIMARY KEY (local_date, event_type)` | Event type (`COUGH` or `THROAT_CLEAR`); part of composite PK. One row per date per event type. |
+| `count` | `INTEGER` (Int) | NO | `>= 0` | Number of non-deleted events for this date and event type. |
 | `updated_at_epoch_ms` | `INTEGER` (Long) | NO | `> 0` | Epoch ms of last recount. Serves as the `daily_count_updated_at` latency probe for T10. |
 
 ---
@@ -98,9 +100,9 @@ BEGIN TRANSACTION;
     0, :nowMs
   );
 
-  INSERT INTO daily_counts (local_date, count, updated_at_epoch_ms)
-    VALUES (:localDate, 1, :nowMs)
-  ON CONFLICT(local_date) DO UPDATE SET
+  INSERT INTO daily_counts (local_date, event_type, count, updated_at_epoch_ms)
+    VALUES (:localDate, :eventType, 1, :nowMs)
+  ON CONFLICT(local_date, event_type) DO UPDATE SET
     count = count + 1,
     updated_at_epoch_ms = :nowMs;
 
@@ -175,7 +177,7 @@ BEGIN TRANSACTION;
        WHERE local_date = :newLocalDate AND is_deleted = 0),
       :nowMs
     )
-  ON CONFLICT(local_date) DO UPDATE SET
+  ON CONFLICT(local_date, event_type) DO UPDATE SET
     count = excluded.count,
     updated_at_epoch_ms = :nowMs;
 

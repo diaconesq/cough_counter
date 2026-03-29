@@ -66,8 +66,10 @@ class DetectionCoordinator(
                         emit(resolved)
                     } else if (isMergeReplacement(candidate, lastEvent)) {
                         // The candidate caused a merge — update the last emitted event
+                        val originalId = lastEvent!!.id
                         lastEvent = mergeEvents(lastEvent!!, candidate)
-                        // Re-emit the merged replacement (consumer should handle idempotency)
+                        // replacesId set so downstream consumers can discard the prior A emission
+                        lastEvent = lastEvent!!.copy(replacesId = originalId)
                         emit(lastEvent!!)
                     }
                 }

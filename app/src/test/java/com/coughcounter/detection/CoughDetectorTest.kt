@@ -101,10 +101,10 @@ class CoughDetectorTest {
 
     // ── threshold crossing: each condition individually ─────────────────────
 
-    @Test fun `no trigger when SNR below 8 dB`() {
-        warmFloor(detector, -30f, 50) // floor=-30; onset=-23 → SNR=7 dB < 8
+    @Test fun `no trigger when SNR below 5 dB`() {
+        warmFloor(detector, -30f, 50) // floor=-30; onset=-26 → SNR=4 dB < 5
         assertThat(detector.processFrame(
-            FrameFeatures(rmsDb = -23f, zcr = 0.12f, flux = 0.50f, ber = 0.80f), 50
+            FrameFeatures(rmsDb = -26f, zcr = 0.12f, flux = 0.50f, ber = 0.80f), 50
         )).isNull()
     }
 

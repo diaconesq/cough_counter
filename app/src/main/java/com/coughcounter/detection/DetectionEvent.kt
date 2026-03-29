@@ -1,6 +1,7 @@
 package com.coughcounter.detection
 
 import com.coughcounter.domain.EventType
+import java.util.UUID
 
 /**
  * Zone classification for a detected cough event, derived from the confidence score.
@@ -39,6 +40,8 @@ enum class DetectionZone {
  * @property type         Whether this event is a [EventType.COUGH] or [EventType.THROAT_CLEAR].
  * @property noiseFloorDb Adaptive noise floor value (dBFS) at the time of the onset frame.
  * @property merged       True when this event is the result of merging two adjacent events.
+ * @property id           Unique identifier for this emission; stable across `.copy()` calls.
+ * @property replacesId   Non-null when this event supersedes a prior emission with this id.
  */
 data class DetectionEvent(
     val onsetTimeS: Float,
@@ -54,4 +57,6 @@ data class DetectionEvent(
     val type: EventType,
     val noiseFloorDb: Float,
     val merged: Boolean = false,
+    val id: String = UUID.randomUUID().toString(),
+    val replacesId: String? = null,
 )

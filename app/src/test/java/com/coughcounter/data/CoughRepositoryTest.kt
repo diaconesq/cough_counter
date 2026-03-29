@@ -288,7 +288,7 @@ class FakeDailyCountDao(
     val counts = mutableMapOf<Pair<String, String>, DailyCount>()
 
     override suspend fun upsertWithCount(dailyCount: DailyCount) {
-        counts[Pair(dailyCount.localDate, dailyCount.eventType)] = dailyCount
+        counts[Pair(dailyCount.localDate, dailyCount.eventType.name)] = dailyCount
     }
 
     override suspend fun getForDate(localDate: String, eventType: String): DailyCount? =

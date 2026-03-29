@@ -2,6 +2,7 @@ package com.coughcounter.data.model
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import com.coughcounter.domain.EventType
 
 /**
  * Materialized daily aggregate of non-deleted [CoughEvent] rows for a single calendar date
@@ -30,11 +31,11 @@ data class DailyCount(
     val localDate: String,
 
     /**
-     * Event type name (e.g. "COUGH" or "THROAT_CLEAR"). Part of composite PK.
-     * Stored as [com.coughcounter.domain.EventType.name].
+     * Event type for this aggregate row. Part of composite PK.
+     * Stored as the enum name string via [com.coughcounter.data.db.Converters].
      */
     @ColumnInfo(name = "event_type")
-    val eventType: String,
+    val eventType: EventType,
 
     /**
      * Number of non-deleted events attributed to [localDate] of this [eventType]. Must be >= 0.
