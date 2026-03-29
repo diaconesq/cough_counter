@@ -4,15 +4,34 @@
     <!-- Microphone access for continuous cough detection -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
-    <!-- Foreground service for 24/7 monitoring -->
+    <!-- Foreground service for 24/7 monitoring (normal permission, auto-granted) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+
+    <!--
+        Required on API 29+ for microphone access from a background foreground service
+        (api-level-matrix.md §Foreground Service). Without this, AudioRecord in background
+        throws SecurityException on API 29+.
+    -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+
+    <!-- Auto-resume after device reboot (reliability-policy.md §2.5) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Keep CPU alive during detection processing -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- Post persistent notification (required on API 33+) -->
+    <!--
+        Post persistent notification. Runtime grant required only on API 33+
+        (api-level-matrix.md §Notifications). Graceful fallback: on API ≤ 32
+        notification channel creation is sufficient and no dialog is shown.
+    -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!--
+        Recommended: triggers system dialog to whitelist app from Doze/battery optimisation.
+        Required by reliability-policy.md §4.4 and api-level-matrix.md §Power Management.
+    -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:name=".CoughCounterApp"
@@ -37,14 +56,32 @@
         </activity>
 
         <!--
-            MonitoringForegroundService is declared here; its full implementation is deferred
-            to T5. The foregroundServiceType attribute is required for API 34+ microphone access
-            from a foreground service.
+            MonitoringForegroundService: orchestrates the continuous audio monitoring pipeline.
+            - android:foregroundServiceType="microphone" required for mic access on API 29+
+              (api-level-matrix.md §Foreground Service)
+            - android:stopWithTask="false" ensures the service continues even when the user
+              swipes away the app task (reliability-policy.md §2.1)
+            - android:exported="false" prevents external apps from starting the service
+              (privacy-threat-model.md §5, THREAT-08)
         -->
         <service
             android:name=".monitoring.MonitoringForegroundService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="microphone"
+            android:stopWithTask="false" />
+
+        <!--
+            BootReceiver: auto-resumes monitoring after device reboot.
+            - android:exported="false" required (privacy-threat-model.md §5)
+            - android:exported declaration required on API 31+ (api-level-matrix.md §Broadcast Receivers)
+        -->
+        <receiver
+            android:name=".monitoring.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
     </application>
 
