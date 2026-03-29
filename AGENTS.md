@@ -38,7 +38,18 @@
 ## Privacy
 - Zero outbound network — `INTERNET` permission is banned from `AndroidManifest.xml`
 - No raw audio retention — only timestamps, confidence, event type stored
-- Enforce `network_security_config.xml` with `cleartextTrafficPermitted="false"`
+- Enforce `network_security_config.xml` with `cleartextTrafficPermitted="false"` AND empty `<trust-anchors/>` inside `<base-config>`
+- `android:allowBackup="false"` + `data_extraction_rules.xml` excludes `domain="database"` from cloud-backup and device-transfer
+- All services/receivers must remain `android:exported="false"`
+
+## Security
+- `auditNetworkDeps` Gradle task is wired to `assembleRelease` — run it before every release build
+- Room schema version must be incremented with a proper `Migration` object — never use `fallbackToDestructiveMigration` in production builder
+- Security review report: `docs/security/review-report.md` (8/8 checks, 8/8 threats mitigated)
+
+## Release Gates
+- See `docs/release/checklist.md` for the full pre-release gate checklist
+- Run 24-hour soak test per `docs/qa/soak-test-report-template.md` before any production release
 
 ## Validation Harness
 - Long recordings go in `test/samples/recordings/`
