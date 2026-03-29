@@ -51,6 +51,18 @@
 - See `docs/release/checklist.md` for the full pre-release gate checklist
 - Run 24-hour soak test per `docs/qa/soak-test-report-template.md` before any production release
 
+## Android Testing (Instrumented / Connected)
+- **Espresso version:** `3.7.0` — required for API 36 (`InputManager.getInstance()` crash fixed in 3.7.0)
+- **Kotlin:** `2.0.21` — use `org.jetbrains.kotlin.plugin.compose` plugin; remove legacy `composeOptions` block
+- **AGP / Gradle:** `8.7.3` / `8.9` — keep in sync; mismatches cause silent test runner failures
+- **TestActivity:** must be registered in `app/src/debug/AndroidManifest.xml` with `android:exported="false"`
+- **Keyguard bypass:** call `setShowWhenLocked(true)` / `setTurnScreenOn(true)` before `super.onCreate()` in TestActivity
+- **AssistChip clicks:** use `performTouchInput { click(Offset(x=20f, y=center.y)) }` — chip consumes default center click
+- **Pipeline race conditions:** launch coroutines with `CoroutineStart.UNDISPATCHED` in integration tests
+- **Hilt test deps:** reference version catalog aliases — hardcoded versions silently diverge on Hilt bumps
+- **FGS type guard:** `FOREGROUND_SERVICE_TYPE_MICROPHONE` is API 30+ (`Build.VERSION_CODES.R`) — NOT API 29 (Q)
+- **Android 14+ FGS:** use `TYPE_NONE` (literal `0`) when `RECORD_AUDIO` is not yet granted; request permission from Activity before starting service
+
 ## Validation Harness
 - Long recordings go in `test/samples/recordings/`
 - Ground-truth annotations: `test/samples/annotations/{filename}.csv` — columns: `timestamp_ms, event_type, notes`
