@@ -21,6 +21,16 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!--
+        Required on API 26–28 to write the export ZIP to the public Downloads directory.
+        On API 29+ this permission is not needed; MediaStore.Downloads handles it without
+        WRITE_EXTERNAL_STORAGE (api-level-matrix.md §Storage).
+        maxSdkVersion="28" prevents the runtime permission dialog on API 29+ devices.
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!--
         Post persistent notification. Runtime grant required only on API 33+
         (api-level-matrix.md §Notifications). Graceful fallback: on API ≤ 32
         notification channel creation is sufficient and no dialog is shown.
@@ -82,6 +92,25 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!--
+            FileProvider for ExportManager: shares export ZIP files from
+            cacheDir/export_staging/ via content:// URIs.
+            - android:exported="false" prevents direct external access
+              (privacy-threat-model.md §5, THREAT-08)
+            - android:grantUriPermissions="true" allows temporary read grants
+              to receiving apps via FLAG_GRANT_READ_URI_PERMISSION on the Intent
+            - Path configuration: res/xml/file_provider_paths.xml
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_provider_paths" />
+        </provider>
 
     </application>
 

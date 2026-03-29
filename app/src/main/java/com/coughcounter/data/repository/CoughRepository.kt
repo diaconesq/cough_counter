@@ -138,6 +138,12 @@ interface CoughRepository {
     suspend fun updateEventSnippetPath(eventId: String, path: String)
 
     /**
+     * Clears the `snippet_path` column for any event whose stored path matches [path].
+     * Called by the snippet retention policy after a clip file has been deleted from disk.
+     */
+    suspend fun clearSnippetPath(path: String)
+
+    /**
      * Live Flow of all non-deleted events that have a triage decision (not UNREVIEWED),
      * ordered by detection timestamp ascending. Drives the ML-training export pipeline.
      */

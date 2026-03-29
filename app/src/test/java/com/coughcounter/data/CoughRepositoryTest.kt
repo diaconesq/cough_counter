@@ -285,6 +285,17 @@ class FakeCoughEventDao : CoughEventDao {
         if (idx >= 0) events[idx] = events[idx].copy(snippetPath = path)
     }
 
+    override suspend fun clearSnippetPath(path: String): Int {
+        var updated = 0
+        events.indices.forEach { idx ->
+            if (events[idx].snippetPath == path) {
+                events[idx] = events[idx].copy(snippetPath = null)
+                updated++
+            }
+        }
+        return updated
+    }
+
     override fun getEventsForExport(): Flow<List<CoughEvent>> =
         flowOf(events.filter { it.label != EventLabel.UNREVIEWED && !it.isDeleted })
 }

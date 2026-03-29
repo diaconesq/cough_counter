@@ -89,6 +89,16 @@ interface CoughEventDao {
     suspend fun updateSnippetPath(id: String, path: String)
 
     /**
+     * Clears the `snippet_path` field for every event whose current value equals [path].
+     * Called by [com.coughcounter.data.audio.SnippetRetentionManager] after it deletes a clip
+     * from disk so the database no longer references a non-existent file.
+     *
+     * @return The number of rows updated (0 if no event referenced [path]).
+     */
+    @Query("UPDATE cough_events SET snippet_path = NULL WHERE snippet_path = :path")
+    suspend fun clearSnippetPath(path: String): Int
+
+    /**
      * Live Flow of all non-deleted events that have been given a triage decision (i.e. not
      * [EventLabel.UNREVIEWED]), ordered by detection timestamp ascending.
      * Used to drive the ML-training export pipeline.

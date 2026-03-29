@@ -203,6 +203,10 @@ class CoughRepositoryImpl @Inject constructor(
         coughEventDao.updateSnippetPath(eventId, path)
     }
 
+    override suspend fun clearSnippetPath(path: String) {
+        coughEventDao.clearSnippetPath(path)
+    }
+
     override fun getEventsForExport(): Flow<List<CoughEvent>> =
         coughEventDao.getEventsForExport()
 

@@ -94,6 +94,8 @@ dependencies {
     testImplementation(libs.truth)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.room.testing)
+    // Real org.json implementation for unit tests (android.jar stubs return default values)
+    testImplementation("org.json:json:20231013")
 
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.espresso.core)

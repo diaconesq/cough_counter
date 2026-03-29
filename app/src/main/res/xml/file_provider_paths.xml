@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    FileProvider paths for ExportManager.
+    Exposes context.cacheDir/export_staging/ under the authority
+    "${applicationId}.fileprovider" so that export ZIPs can be shared
+    via ShareSheet without exposing file:// URIs.
+
+    Authority defined in AndroidManifest.xml:
+        android:authorities="${applicationId}.fileprovider"
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="export_cache"
+        path="export_staging/" />
+</paths>

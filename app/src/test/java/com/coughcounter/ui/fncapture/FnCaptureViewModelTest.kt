@@ -384,6 +384,8 @@ class FakeCoughRepository : CoughRepository {
         updatedSnippetPaths[eventId] = path
     }
 
+    override suspend fun clearSnippetPath(path: String) { /* no-op in tests */ }
+
     override fun getEventsForExport(): Flow<List<CoughEvent>> = flowOf(emptyList())
 
     override suspend fun getEventById(eventId: String): CoughEvent? =
