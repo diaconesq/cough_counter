@@ -138,7 +138,7 @@ class MonitoringForegroundService : Service() {
         // Step 1: RECORD_AUDIO permission
         if (!hasRecordAudioPermission()) {
             Log.w(TAG, "blocked_entered errorCode=PERMISSION_DENIED_AUDIO")
-            enterBlockedState(
+            val blockedState = enterBlockedState(
                 reason = BlockedReason.PERMISSION_DENIED_AUDIO,
                 errorCode = "PERMISSION_DENIED_AUDIO",
                 recoveryAction = RecoveryAction(
@@ -146,6 +146,7 @@ class MonitoringForegroundService : Service() {
                     deepLink = android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 ),
             )
+            startForegroundNotification(blockedState)
             stopSelf()
             return
         }
@@ -153,7 +154,7 @@ class MonitoringForegroundService : Service() {
         // Step 2: POST_NOTIFICATIONS permission (API 33+ only)
         if (Build.VERSION.SDK_INT >= 33 && !hasPostNotificationsPermission()) {
             Log.w(TAG, "blocked_entered errorCode=FOREGROUND_SERVICE_START_FAILED")
-            enterBlockedState(
+            val blockedState = enterBlockedState(
                 reason = BlockedReason.FOREGROUND_SERVICE_START_FAILED,
                 errorCode = "FOREGROUND_SERVICE_START_FAILED",
                 recoveryAction = RecoveryAction(
@@ -161,6 +162,7 @@ class MonitoringForegroundService : Service() {
                     deepLink = android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 ),
             )
+            startForegroundNotification(blockedState)
             stopSelf()
             return
         }
