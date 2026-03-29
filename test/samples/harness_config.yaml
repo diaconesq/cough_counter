@@ -1,0 +1,12 @@
+tolerance_ms: 500          # ±ms window for a detection to count as matching an annotation
+min_precision: 0.70        # minimum acceptable precision (TP / (TP + FP))
+min_recall: 0.70           # minimum acceptable recall (TP / (TP + FN))
+score_window_ms: 2000      # suppression window used by DetectionCoordinator (must match thresholds.yaml)
+# min_confidence_override: 0.75   # optional: override detector acceptThreshold for this run
+# event_type_filter: COUGH        # optional: restrict scoring to COUGH or THROAT_CLEAR only
+
+# Supported audio formats:
+#   WAV  — 16-bit PCM mono 16 kHz (standard RIFF/WAVE)
+#   PCM  — raw 16-bit little-endian mono 16 kHz (no header)
+# NOT supported: M4A/AAC. Convert first with:
+#   ffmpeg -i input.m4a -ar 16000 -ac 1 -sample_fmt s16 output.wav

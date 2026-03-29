@@ -54,7 +54,7 @@ class CoughDetector(private val hopMs: Float = 10f) {
     private val durHalfMs = 320f             // (700 - 60) / 2
 
     // Accept/reject (thresholds.yaml §thresholds)
-    internal val acceptThreshold = 0.65f     // lowered from 0.72 → 0.65
+    internal var acceptThreshold = 0.65f     // lowered from 0.72 → 0.65; mutable so harness can override
     private val rejectThreshold = 0.45f      // lowered from 0.55 → 0.45
 
     // Dual-profile classification (thresholds.yaml §throat_clear_profile)

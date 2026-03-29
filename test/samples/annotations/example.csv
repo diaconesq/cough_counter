@@ -1,0 +1,11 @@
+timestamp_ms,event_type,notes
+1200,COUGH,strong cough
+3400,THROAT_CLEAR,mild throat clear
+7800,COUGH,double cough first
+8300,COUGH,double cough second
+12500,THROAT_CLEAR,throat clear before speaking
+15100,COUGH,single mid-intensity cough
+19700,COUGH,mild cough
+22000,THROAT_CLEAR,repeated throat clear
+25300,COUGH,strong cough with echo
+29800,COUGH,end-of-session cough

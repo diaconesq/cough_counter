@@ -10,6 +10,7 @@ import com.coughcounter.data.repository.CoughRepositoryImpl
 import com.coughcounter.data.repository.TransactionRunner
 import com.coughcounter.domain.EventType
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -220,8 +221,8 @@ class CoughRepositoryTest {
             val actualCount = fakeEventDao.events.count {
                 it.localDate == localDate && it.eventType == eventType && !it.isDeleted
             }
-            assertThat(storedCount)
-                .named("INV-1: daily_counts.count for $localDate / $eventType")
+            assertWithMessage("INV-1: daily_counts.count for $localDate / $eventType")
+                .that(storedCount)
                 .isEqualTo(actualCount)
         }
     }

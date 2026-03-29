@@ -65,6 +65,9 @@ dependencies {
     implementation(libs.room.ktx)
     kapt(libs.room.compiler)
 
+    // Material Design Components (View-based Material3 themes used by themes.xml)
+    implementation(libs.material)
+
     // Hilt
     implementation(libs.hilt.android)
     kapt(libs.hilt.compiler)

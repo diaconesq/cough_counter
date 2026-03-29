@@ -8,6 +8,7 @@ lifecycleRuntimeKtx  = "2.8.3"
 activityCompose      = "1.9.0"
 room                 = "2.6.1"
 hilt                 = "2.51.1"
+material             = "1.12.0"
 junit                = "4.13.2"
 truth                = "1.4.2"
 coroutinesTest       = "1.8.1"
@@ -31,6 +32,9 @@ room-runtime                   = { group = "androidx.room",        name = "room-
 room-ktx                       = { group = "androidx.room",        name = "room-ktx",                       version.ref = "room" }
 room-compiler                  = { group = "androidx.room",        name = "room-compiler",                  version.ref = "room" }
 room-testing                   = { group = "androidx.room",        name = "room-testing",                   version.ref = "room" }
+
+# Material Design Components (provides Theme.Material3.* View-based themes)
+material                       = { group = "com.google.android.material", name = "material",                 version.ref = "material" }
 
 # Hilt
 hilt-android                   = { group = "com.google.dagger",    name = "hilt-android",                   version.ref = "hilt" }
