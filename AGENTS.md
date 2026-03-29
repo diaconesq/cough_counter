@@ -51,6 +51,19 @@
 - See `docs/release/checklist.md` for the full pre-release gate checklist
 - Run 24-hour soak test per `docs/qa/soak-test-report-template.md` before any production release
 
+## Detection Review & Labeling System (plan-20260329-debug)
+- **EventLabel enum**: UNREVIEWED / TRUE_POSITIVE / FALSE_POSITIVE / FALSE_NEGATIVE — stored as String in Room
+- **Snippet storage**: `filesDir/snippets/{eventId}.wav` — 16kHz mono int16, 4s per event. EXCLUDED from cloud-backup AND device-transfer in `data_extraction_rules.xml` (biometric audio)
+- **Ring buffer**: `PcmRingBuffer(480_000)` in MonitoringForegroundService — lazy-allocate, OOM → null (no-clip mode)
+- **MissedCoughSignal**: `@Singleton SharedFlow<String>` bus for FN capture path — UI observes to open FnCaptureScreen
+- **FnCaptureScreen**: scrub-and-tap Slider (0..30000ms) + MediaPlayer with DisposableEffect cleanup
+- **HistoryScreen**: always add `DisposableEffect(Unit) { onDispose { viewModel.stopSnippet() } }` to stop playback on nav exit
+- **Export ZIP**: staged in `cacheDir/export_staging/`, written to Downloads via MediaStore IS_PENDING guard, returned as `content://` FileProvider URI — NEVER `file://`
+- **Retention policy**: 7 days OR 500 clips (whichever first); `missed_cough_pending.wav` is always skipped
+- **SnippetRetentionManager trigger points**: app onCreate + service ACTION_START + every 50th clip write
+- **DB version**: now 3 (MIGRATION_2_3 adds label/snippet_path/features_json columns)
+- **gem-planner timeout risk**: large complex plans (>800 lines YAML) can cause AI model timeout after 2-3h. Mitigation: keep plans ≤800 lines, split TFLite into separate plan (plan-20260329-tflite)
+
 ## Android Testing (Instrumented / Connected)
 - **Espresso version:** `3.7.0` — required for API 36 (`InputManager.getInstance()` crash fixed in 3.7.0)
 - **Kotlin:** `2.0.21` — use `org.jetbrains.kotlin.plugin.compose` plugin; remove legacy `composeOptions` block
