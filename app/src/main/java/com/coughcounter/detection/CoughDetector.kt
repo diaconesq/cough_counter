@@ -59,7 +59,7 @@ open class CoughDetector(private val hopMs: Float = 10f) {
 
     // Dual-profile classification (thresholds.yaml §throat_clear_profile)
     private val throatClearOnsetRiseMsMax = 80f   // cough profile boundary for onset
-    private val throatClearDurationMsMax = 250f   // short events lean toward throat clear
+    private val throatClearDurationMsMax = 200f   // short events lean toward throat clear
     private val throatClearBerMax = 0.30f         // softer BER indicates throat clear
 
     // -----------------------------------------------------------------------
@@ -165,13 +165,25 @@ open class CoughDetector(private val hopMs: Float = 10f) {
             }
         }
 
-        // --- End-of-event detection (after peak found) ---
-        val framesFromPeak = frameIndex - peakFrame
+        // --- End-of-event detection (dsp-spec.md §7.1) ---
+        // Once the peak search window completes, the peak is finalized.
+        // Per spec, n_end scans from n_peak+1; retroactively check buffered frames
+        // to find the earliest decay that may have occurred before the window closed.
         val endThreshold = peakRmsDb - endDropDb
+        if (framesFromOnset == peakSearchWindowFrames) {
+            val peakIdx = peakFrame - onsetFrame
+            for (idx in (peakIdx + 1)..collectedFeatures.lastIndex) {
+                if (collectedFeatures[idx].rmsDb <= endThreshold) {
+                    return finishEvent(onsetFrame + idx, floor)
+                }
+            }
+        }
+
+        // After peak window: ongoing per-frame decay / timeout detection
+        val framesFromPeak = frameIndex - peakFrame
         val decayReached = features.rmsDb <= endThreshold
         val decayTimeout = framesFromPeak >= decayLimitFrames
 
-        // Wait until peak search window has elapsed before checking decay
         val pastPeakWindow = framesFromOnset > peakSearchWindowFrames
         if (pastPeakWindow && (decayReached || decayTimeout)) {
             return finishEvent(frameIndex, floor)

@@ -1,6 +1,7 @@
 package com.coughcounter.monitoring
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -108,6 +109,16 @@ class MonitoringForegroundService : Service() {
     private var pipelineJob: Job? = null
     private var recoveryJob: Job? = null
     private var heartbeatJob: Job? = null
+
+    /**
+     * Maps DetectionEvent.id → persisted CoughEvent.id for replacesId soft-delete deduplication.
+     *
+     * Declared at class level so the mapping survives pipeline restarts within a single service
+     * lifetime. Cross-service-lifetime lookups are not possible: if the service is killed and
+     * recreated by START_STICKY, any replacesId referencing an event from the prior lifetime will
+     * be silently skipped (the soft-delete is a best-effort operation).
+     */
+    private val detectionIdToRepoId = HashMap<String, String>()
 
     // -----------------------------------------------------------------------
     // Lifecycle
@@ -261,7 +272,7 @@ class MonitoringForegroundService : Service() {
         }
 
         // Map from DetectionEvent.id → persisted CoughEvent.id for replacesId deduplication
-        val detectionIdToRepoId = HashMap<String, String>()
+        // (class-level field; retained across pipeline restarts within this service lifetime)
 
         pipelineJob = serviceScope.launch {
             try {
@@ -509,7 +520,11 @@ class MonitoringForegroundService : Service() {
      * Attempts to initialise a minimal [AudioRecord] to verify the microphone is accessible.
      * Releases the [AudioRecord] immediately after the check.
      * Returns `true` if the mic is available.
+     *
+     * The RECORD_AUDIO permission is verified by the caller before this method is ever reached,
+     * so suppressing the lint MissingPermission warning here is safe.
      */
+    @SuppressLint("MissingPermission")
     private fun isMicrophoneAvailable(): Boolean {
         return try {
             val minBuf = AudioRecord.getMinBufferSize(
@@ -527,9 +542,11 @@ class MonitoringForegroundService : Service() {
                 AudioFormat.ENCODING_PCM_16BIT,
                 minBuf,
             )
-            val initialized = probe.state == AudioRecord.STATE_INITIALIZED
-            probe.release()
-            initialized
+            try {
+                probe.state == AudioRecord.STATE_INITIALIZED
+            } finally {
+                probe.release()
+            }
         } catch (e: Exception) {
             false
         }

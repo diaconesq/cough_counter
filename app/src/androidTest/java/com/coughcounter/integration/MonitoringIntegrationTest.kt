@@ -25,6 +25,7 @@ import com.coughcounter.monitoring.MonitoringStateHolder
 import com.coughcounter.monitoring.RecoveryAction
 import com.coughcounter.monitoring.RecoveryEvent
 import com.coughcounter.monitoring.RecoveryEventEmitter
+import com.coughcounter.notification.MonitoringNotificationManager
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -369,6 +370,15 @@ class MonitoringIntegrationTest {
         assertThat(blockedState.errorCode).isEqualTo("AUTO_RESUME_BLOCKED")
         // Remediation guidance must be present (non-empty label) — blocked-state UX contract
         assertThat(blockedState.recoveryAction.label).isNotEmpty()
+
+        // Verify the notification renders the action button (FIX-4: deepLink=null must not
+        // suppress the button for AUTO_RESUME_BLOCKED).
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val notificationManager = MonitoringNotificationManager(context)
+        val notification = notificationManager.buildNotification(blockedState)
+        assertThat(notification.actions).isNotNull()
+        assertThat(notification.actions).isNotEmpty()
+        assertThat(notification.actions[0].actionIntent).isNotNull()
     }
 
     // -----------------------------------------------------------------------

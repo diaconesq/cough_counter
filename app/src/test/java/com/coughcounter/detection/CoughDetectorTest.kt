@@ -139,9 +139,26 @@ class CoughDetectorTest {
     // ── event duration validation (R1) ─────────────────────────────────────
 
     @Test fun `event shorter than 60 ms is rejected (R1)`() {
+        // Synthesise a 5-frame (50 ms) burst then silence. After the 8-frame peak-search window
+        // completes, the retroactive scan (§7.1) finds 6 dB decay at frame 5 → 50 ms < 60 ms min
+        // → R1 rejects. Silence afterwards ensures no re-trigger inflates the result.
         warmFloor(detector, -60f, 50)
-        // durationFrames=5 → 50 ms < 60 ms minimum
-        assertThat(simulateCoughEvent(onsetFrame = 50, durationFrames = 5)).isNull()
+        val onset = 50
+        val activeFrames = listOf(
+            FrameFeatures(rmsDb = -20f, zcr = 0.12f, flux = 0.50f, ber = 0.80f), // 0: trigger
+            FrameFeatures(rmsDb = -16f, zcr = 0.12f, flux = 0.20f, ber = 0.68f), // 1
+            FrameFeatures(rmsDb = -12f, zcr = 0.12f, flux = 0.20f, ber = 0.68f), // 2
+            FrameFeatures(rmsDb =  -8f, zcr = 0.12f, flux = 0.20f, ber = 0.68f), // 3: peak (−8 dBFS)
+            FrameFeatures(rmsDb = -10f, zcr = 0.12f, flux = 0.20f, ber = 0.68f), // 4
+        )
+        // Silence from frame 5 onward (−60 dBFS falls well below end threshold → decay at idx=5)
+        var event: DetectionEvent? = null
+        for (i in 0 until 80) {
+            val frame = if (i < activeFrames.size) activeFrames[i] else silenceFeatures(-60f)
+            val result = detector.processFrame(frame, onset + i)
+            if (result != null) { event = result; break }
+        }
+        assertThat(event).isNull()
     }
 
     // ── false-positive suppression: confidence < 0.45 → REJECT zone ────────

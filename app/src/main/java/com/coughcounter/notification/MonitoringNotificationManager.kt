@@ -160,9 +160,13 @@ class MonitoringNotificationManager @Inject constructor(
     }
 
     private fun buildActionPendingIntent(state: MonitoringState.Blocked): PendingIntent? {
-        val deepLink = state.recoveryAction.deepLink ?: return null
         return when (state.reason) {
-            BlockedReason.PERMISSION_DENIED_AUDIO -> settingsPendingIntent(deepLink)
+            BlockedReason.PERMISSION_DENIED_AUDIO -> {
+                val deepLink = state.recoveryAction.deepLink ?: return null
+                settingsPendingIntent(deepLink)
+            }
+            // For all other blocked reasons (including AUTO_RESUME_BLOCKED where deepLink=null),
+            // fall back to launching MainActivity so the user can manually resume monitoring.
             else -> mainActivityPendingIntent()
         }
     }
