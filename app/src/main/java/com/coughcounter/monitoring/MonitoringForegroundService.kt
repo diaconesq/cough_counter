@@ -491,7 +491,7 @@ class MonitoringForegroundService : Service() {
 
     private fun startForegroundNotification(state: MonitoringState) {
         val notification = notificationManager.buildNotification(state)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // Android 14+ throws SecurityException if FOREGROUND_SERVICE_TYPE_MICROPHONE is used
             // without RECORD_AUDIO being granted. When the service is in PERMISSION_DENIED_AUDIO
             // blocked state the permission is absent by definition, so use TYPE_NONE instead so
@@ -499,7 +499,7 @@ class MonitoringForegroundService : Service() {
             val serviceType = if (requiresMicrophoneServiceType(state)) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
+                0 // FOREGROUND_SERVICE_TYPE_NONE equivalent; avoids deprecated constant
             }
             startForeground(
                 MonitoringNotificationManager.NOTIFICATION_ID,
