@@ -88,6 +88,7 @@ dependencies {
 
     // Material Icons
     implementation(libs.androidx.compose.material.icons.core)
+    implementation(libs.androidx.compose.material.icons.extended)
 
     // Testing
     testImplementation(libs.junit)

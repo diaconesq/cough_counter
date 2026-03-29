@@ -17,8 +17,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -68,12 +71,16 @@ import java.time.format.DateTimeFormatter
 /**
  * History screen: date selector, daily summary, event list with swipe-to-delete,
  * and navigation into the Correction bottom sheet.
+ *
+ * An overflow menu in the TopAppBar provides an "Export data" item that navigates to
+ * [com.coughcounter.ui.export.ExportScreen].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     viewModel: HistoryViewModel = hiltViewModel(),
     onNavigateBack: () -> Unit = {},
+    onNavigateToExport: () -> Unit = {},
 ) {
     val selectedDate by viewModel.selectedDate.collectAsStateWithLifecycle()
     val events by viewModel.events.collectAsStateWithLifecycle()
@@ -84,6 +91,7 @@ fun HistoryScreen(
 
     var deletedEvent by remember { mutableStateOf<CoughEvent?>(null) }
     var selectedEvent by remember { mutableStateOf<CoughEvent?>(null) }
+    var overflowMenuExpanded by remember { mutableStateOf(false) }
 
     // Show "Event deleted" snackbar with Undo action (5-second undo window)
     LaunchedEffect(deletedEvent) {
@@ -113,6 +121,27 @@ fun HistoryScreen(
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = { overflowMenuExpanded = true },
+                        modifier = Modifier.testTag("history_overflow_menu"),
+                    ) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "More options")
+                    }
+                    DropdownMenu(
+                        expanded = overflowMenuExpanded,
+                        onDismissRequest = { overflowMenuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Export data") },
+                            onClick = {
+                                overflowMenuExpanded = false
+                                onNavigateToExport()
+                            },
+                            modifier = Modifier.testTag("history_menu_export"),
+                        )
                     }
                 },
             )
