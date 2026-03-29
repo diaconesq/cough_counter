@@ -28,6 +28,8 @@ class FakeCoughRepository : CoughRepository {
     val softDeletedIds = mutableListOf<String>()
     val editedNotes = mutableListOf<Pair<String, String?>>()
     val editedTimestamps = mutableListOf<Pair<String, Long>>()
+    /** Set to true when [insertEvent] is called with [CoughSource.MANUAL] (i.e. an undo-delete). */
+    var undoDeleteCalled: Boolean = false
 
     // ── test helpers ───────────────────────────────────────────────────────────
 
@@ -42,6 +44,7 @@ class FakeCoughRepository : CoughRepository {
         softDeletedIds.clear()
         editedNotes.clear()
         editedTimestamps.clear()
+        undoDeleteCalled = false
     }
 
     // ── CoughRepository ────────────────────────────────────────────────────────
@@ -53,6 +56,9 @@ class FakeCoughRepository : CoughRepository {
         note: String?,
         eventType: EventType,
     ): Result<CoughEvent> {
+        if (source == CoughSource.MANUAL) {
+            undoDeleteCalled = true
+        }
         val localDate = Instant.ofEpochMilli(detectedAtEpochMs)
             .atZone(ZoneId.systemDefault())
             .toLocalDate()

@@ -2,6 +2,7 @@ package com.coughcounter.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -161,5 +162,82 @@ class HistoryScreenTest {
         assert(fakeRepo.editedNotes.any { it.first == "ev-save" }) {
             "Expected editNote('ev-save', ...) to be called, editedNotes = ${fakeRepo.editedNotes}"
         }
+    }
+
+    // ── Test 6: three events render and daily summary shows count ──────────────
+
+    @Test
+    fun eventsListShowsInsertedEvents() {
+        val events = listOf(
+            makeEvent(id = "ev-a", eventType = EventType.COUGH),
+            makeEvent(id = "ev-b", eventType = EventType.COUGH),
+            makeEvent(id = "ev-c", eventType = EventType.COUGH),
+        )
+        fakeRepo.setEvents(events)
+
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("events_list").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("event_item_ev-a").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("event_item_ev-b").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("event_item_ev-c").assertIsDisplayed()
+        composeTestRule.onNodeWithText("3 coughs").assertIsDisplayed()
+    }
+
+    // ── Test 7: swipe-delete decrements the daily summary count ───────────────
+
+    @Test
+    fun swipeDeleteRemovesEventAndDecrementsCount() {
+        val events = listOf(
+            makeEvent(id = "ev-del-1", eventType = EventType.COUGH),
+            makeEvent(id = "ev-del-2", eventType = EventType.COUGH),
+        )
+        fakeRepo.setEvents(events)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("event_item_ev-del-1").performTouchInput { swipeLeft() }
+        composeTestRule.waitForIdle()
+
+        assert(fakeRepo.softDeletedIds.contains("ev-del-1")) {
+            "Expected softDeleteEvent('ev-del-1') to be called, softDeletedIds = ${fakeRepo.softDeletedIds}"
+        }
+        composeTestRule.onNodeWithText("Total: 1").assertIsDisplayed()
+    }
+
+    // ── Test 8: undo snackbar restores the deleted event ──────────────────────
+
+    @Test
+    fun undoSnackbarRestoresDeletedEvent() {
+        val event = makeEvent(id = "ev-undo")
+        fakeRepo.setEvents(listOf(event))
+        composeTestRule.waitForIdle()
+
+        // Swipe-delete triggers the snackbar
+        composeTestRule.onNodeWithTag("event_item_ev-undo").performTouchInput { swipeLeft() }
+        composeTestRule.waitForIdle()
+
+        // Tap the Undo action in the snackbar
+        composeTestRule.onNodeWithText("Undo").performClick()
+        composeTestRule.waitForIdle()
+
+        assert(fakeRepo.undoDeleteCalled) {
+            "Expected undoDelete to call insertEvent with MANUAL source, but undoDeleteCalled = false"
+        }
+        // Event is reinserted — list should be visible again (not empty state)
+        composeTestRule.onNodeWithTag("events_list").assertIsDisplayed()
+    }
+
+    // ── Test 9: date selector previous-day arrow changes displayed date ────────
+
+    @Test
+    fun dateSelectorNavigatesToPreviousDay() {
+        val yesterday = LocalDate.now().minusDays(1)
+        val formatter = DateTimeFormatter.ofPattern("EEE, MMM d yyyy")
+        val expectedText = yesterday.format(formatter)
+
+        composeTestRule.onNodeWithContentDescription("Previous day").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText(expectedText).assertIsDisplayed()
     }
 }
