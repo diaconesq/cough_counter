@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.sqrt
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.inject.Inject
@@ -77,6 +78,11 @@ class FnCaptureViewModel @Inject constructor(
     /** True while the false-negative event is being persisted. */
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
+    private val _waveform = MutableStateFlow<List<Float>>(emptyList())
+
+    /** Parsed waveform amplitude bars (0.0–1.0) for the 30-second capture clip. */
+    val waveform: StateFlow<List<Float>> = _waveform.asStateFlow()
+
     private val _savedEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /** Emits once after a successful save; the UI should navigate back on collection. */
@@ -88,6 +94,7 @@ class FnCaptureViewModel @Inject constructor(
         viewModelScope.launch {
             missedCoughSignal.missedCoughCaptured.collect { path ->
                 _wavPath.value = path
+                launch { _waveform.value = parseWaveform(path) }
             }
         }
     }
@@ -201,5 +208,40 @@ class FnCaptureViewModel @Inject constructor(
                 Log.w(TAG, "extractSubClip failed for path=$wavPath markedMs=$markedMs", e)
                 null
             }
+        }
+
+    /**
+     * Reads the WAV file at [wavPath] and returns [numBars] normalised RMS amplitude values
+     * (0.0–1.0) for waveform visualisation. Always runs on [ioDispatcher].
+     */
+    private suspend fun parseWaveform(wavPath: String, numBars: Int = 120): List<Float> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val bytes = File(wavPath).readBytes()
+                if (bytes.size <= WAV_HEADER_SIZE) return@runCatching emptyList<Float>()
+
+                val numSamples = (bytes.size - WAV_HEADER_SIZE) / 2
+                if (numSamples < numBars) return@runCatching emptyList<Float>()
+
+                val samplesPerBar = numSamples / numBars
+                val rms = FloatArray(numBars)
+                var maxRms = 0f
+
+                for (bar in 0 until numBars) {
+                    val byteStart = WAV_HEADER_SIZE + bar * samplesPerBar * 2
+                    var sumSq = 0.0
+                    for (s in 0 until samplesPerBar) {
+                        val idx = byteStart + s * 2
+                        if (idx + 1 >= bytes.size) break
+                        val raw = (bytes[idx].toInt() and 0xFF) or (bytes[idx + 1].toInt() shl 8)
+                        val signed = if (raw >= 32768) raw - 65536 else raw
+                        sumSq += signed.toDouble() * signed.toDouble()
+                    }
+                    rms[bar] = sqrt(sumSq / samplesPerBar).toFloat()
+                    if (rms[bar] > maxRms) maxRms = rms[bar]
+                }
+
+                if (maxRms > 0f) rms.map { it / maxRms } else rms.map { 0f }
+            }.getOrDefault(emptyList())
         }
 }
