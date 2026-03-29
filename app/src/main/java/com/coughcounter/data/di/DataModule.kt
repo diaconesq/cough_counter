@@ -46,7 +46,7 @@ abstract class DataModule {
                 CoughCounterDatabase::class.java,
                 "cough_counter.db",
             )
-                .fallbackToDestructiveMigration()
+                .addMigrations(CoughCounterDatabase.MIGRATION_1_2)
                 .build()
 
         @Provides

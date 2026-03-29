@@ -18,6 +18,12 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "com.coughcounter.HiltTestRunner"
+
+        javaCompileOptions {
+            annotationProcessorOptions {
+                arguments += mapOf("room.schemaLocation" to "$projectDir/schemas")
+            }
+        }
     }
 
     buildTypes {
@@ -98,3 +104,34 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
+
+// ---------------------------------------------------------------------------
+// Security: audit release classpath for banned network/analytics artifacts.
+// Fails the build if any of the listed group/artifact substrings are found.
+// Policy reference: docs/security/network-egress-policy.md §5.3
+// ---------------------------------------------------------------------------
+tasks.register("auditNetworkDeps") {
+    doLast {
+        val banned = listOf(
+            "okhttp3", "retrofit2", "volley",
+            "firebase", "gms",
+            "sentry", "bugsnag", "mixpanel", "amplitude",
+            "ktor-client", "launchdarkly", "play-services-ads",
+        )
+        val deps = configurations.getByName("releaseRuntimeClasspath")
+            .resolvedConfiguration
+            .resolvedArtifacts
+            .map { it.moduleVersion.id.toString() }
+        val violations = deps.filter { dep -> banned.any { ban -> dep.contains(ban) } }
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "BANNED network/analytics dependencies detected:\n${violations.joinToString("\n")}"
+            )
+        }
+    }
+}
+
+afterEvaluate {
+    tasks.named("assembleRelease") { dependsOn("auditNetworkDeps") }
+}
+

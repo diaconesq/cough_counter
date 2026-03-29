@@ -3,6 +3,8 @@ package com.coughcounter.data.db
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.coughcounter.data.model.CoughEvent
 import com.coughcounter.data.model.DailyCount
 
@@ -14,8 +16,7 @@ import com.coughcounter.data.model.DailyCount
  * - `daily_counts` – materialised daily aggregate; always consistent with cough_events per INV-1.
  *
  * Schema migrations: version 2 adds composite PK (local_date, event_type) to daily_counts and
- * adds event_type column to cough_events. The builder uses fallbackToDestructiveMigration for
- * dev builds; a proper migration must be added before production release.
+ * adds event_type column to cough_events. [MIGRATION_1_2] handles the v1→v2 upgrade path.
  *
  * Instantiation is handled by the Hilt [com.coughcounter.data.di.DataModule]; callers should
  * always obtain DAO references via that module rather than constructing the database directly.
@@ -33,4 +34,51 @@ abstract class CoughCounterDatabase : RoomDatabase() {
 
     /** Returns the DAO for reading and writing [DailyCount] rows. */
     abstract fun dailyCountDao(): DailyCountDao
+
+    companion object {
+
+        /**
+         * Room migration from schema version 1 to 2.
+         *
+         * Changes applied:
+         * - `cough_events`: adds `event_type` TEXT NOT NULL DEFAULT 'COUGH' column.
+         * - `daily_counts`: table recreated with composite primary key (local_date, event_type);
+         *   existing rows are migrated with event_type = 'COUGH'.
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // 1. Add event_type column to cough_events; default existing rows to COUGH.
+                database.execSQL(
+                    "ALTER TABLE `cough_events` ADD COLUMN `event_type` TEXT NOT NULL DEFAULT 'COUGH'"
+                )
+
+                // 2. Recreate daily_counts with the new composite PK.
+                database.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `daily_counts_new` (
+                        `local_date` TEXT NOT NULL,
+                        `event_type` TEXT NOT NULL,
+                        `count` INTEGER NOT NULL,
+                        `updated_at_epoch_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`local_date`, `event_type`)
+                    )
+                    """.trimIndent()
+                )
+
+                // 3. Copy existing rows, assigning event_type = 'COUGH' for all legacy rows.
+                database.execSQL(
+                    """
+                    INSERT INTO `daily_counts_new`
+                        (`local_date`, `event_type`, `count`, `updated_at_epoch_ms`)
+                    SELECT `local_date`, 'COUGH', `count`, `updated_at_epoch_ms`
+                    FROM `daily_counts`
+                    """.trimIndent()
+                )
+
+                // 4. Replace old table.
+                database.execSQL("DROP TABLE `daily_counts`")
+                database.execSQL("ALTER TABLE `daily_counts_new` RENAME TO `daily_counts`")
+            }
+        }
+    }
 }
