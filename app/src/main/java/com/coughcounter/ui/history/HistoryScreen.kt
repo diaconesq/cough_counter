@@ -43,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +89,10 @@ fun HistoryScreen(
     val playbackState by viewModel.snippetPlaybackState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    DisposableEffect(Unit) {
+        onDispose { viewModel.stopSnippet() }
+    }
 
     var deletedEvent by remember { mutableStateOf<CoughEvent?>(null) }
     var selectedEvent by remember { mutableStateOf<CoughEvent?>(null) }

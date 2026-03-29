@@ -18,6 +18,7 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.coughcounter.data.audio.AudioSnippetManager
+import com.coughcounter.data.audio.SnippetRetentionManager
 import com.coughcounter.data.audio.WavWriter
 import com.coughcounter.data.model.CoughSource
 import com.coughcounter.data.repository.CoughRepository
@@ -136,6 +137,9 @@ class MonitoringForegroundService : Service() {
     @Inject
     lateinit var missedCoughSignal: MissedCoughSignal
 
+    @Inject
+    lateinit var retentionManager: SnippetRetentionManager
+
     // Detection pipeline components — created fresh each service start
     private var audioCaptureEngine: AudioCaptureEngine? = null
     private var detectionCoordinator: DetectionCoordinator? = null
@@ -205,6 +209,12 @@ class MonitoringForegroundService : Service() {
         // emit a RecoveryEvent so consumers can observe the gap.
         if (isOsRestart) {
             checkAndEmitRecovery()
+        }
+
+        // On explicit user-initiated start (ACTION_START), run the full retention prune so that
+        // stale / excess clips are cleaned up at the beginning of each monitoring session.
+        if (!isOsRestart) {
+            serviceScope.launch(Dispatchers.IO) { retentionManager.prune() }
         }
 
         runPrechecksAndStartPipeline()
@@ -393,6 +403,7 @@ class MonitoringForegroundService : Service() {
                                 )
                                 if (path != null) {
                                     repository.updateEventSnippetPath(coughEvent.id, path)
+                                    retentionManager.pruneIfOverLimit()
                                 }
                             }
                         }

@@ -24,7 +24,7 @@ import javax.inject.Singleton
  * failures as fatal.
  */
 @Singleton
-class AudioSnippetManager @Inject constructor(
+open class AudioSnippetManager @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
 
@@ -72,7 +72,7 @@ class AudioSnippetManager @Inject constructor(
      * Deletes the WAV clip for [eventId].
      * No-op (with log warning) if the file does not exist or cannot be deleted.
      */
-    suspend fun deleteClip(eventId: Long): Unit =
+    open suspend fun deleteClip(eventId: Long): Unit =
         withContext(Dispatchers.IO) {
             val file = clipFile(eventId)
             if (file.exists() && !file.delete()) {
@@ -90,7 +90,7 @@ class AudioSnippetManager @Inject constructor(
      * Lists all `.wav` files currently in the snippets directory.
      * Returns an empty list if the directory is absent or a [SecurityException] occurs.
      */
-    fun listAllClips(): List<File> =
+    open fun listAllClips(): List<File> =
         try {
             snippetsDir()
                 .listFiles { f -> f.isFile && f.extension == "wav" }
@@ -102,7 +102,7 @@ class AudioSnippetManager @Inject constructor(
         }
 
     /** Returns the total number of stored WAV clips. */
-    fun clipCount(): Int = listAllClips().size
+    open fun clipCount(): Int = listAllClips().size
 
     // -------------------------------------------------------------------------
     // Internal helpers
