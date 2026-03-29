@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Debug-variant manifest. Declarations here are merged into the main debug APK,
+  so activities declared here run in the main app process (com.coughcounter) and
+  are visible to the package manager under that package.
+
+  TestActivity must live here (not in the androidTest manifest) so that:
+    1. resolveActivityInfo() finds it under com.coughcounter/com.coughcounter.TestActivity
+    2. activityInfo.processName == "com.coughcounter" (satisfies InstrumentationActivityInvoker check)
+  The class itself is compiled into the test APK; in the instrumentation process both
+  the main-app and test-APK class-paths are on the same ClassLoader, so the class is found.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="com.coughcounter.TestActivity"
+            android:exported="false" />
+    </application>
+</manifest>

@@ -1,8 +1,7 @@
 [versions]
-agp                  = "8.4.2"
-kotlin               = "1.9.24"
-composeCompiler      = "1.5.14"
-composeBom           = "2024.06.00"
+agp                  = "8.7.3"
+kotlin               = "2.0.21"
+composeBom           = "2024.12.01"
 coreKtx              = "1.13.1"
 lifecycleRuntimeKtx  = "2.8.3"
 activityCompose      = "1.9.0"
@@ -15,7 +14,7 @@ junit                = "4.13.2"
 truth                = "1.4.2"
 coroutinesTest       = "1.8.1"
 testExtJunit         = "1.2.1"
-espressoCore         = "3.6.1"
+espressoCore         = "3.7.0"
 
 [libraries]
 # Core
@@ -60,5 +59,6 @@ androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-
 android-application  = { id = "com.android.application",          version.ref = "agp" }
 kotlin-android       = { id = "org.jetbrains.kotlin.android",      version.ref = "kotlin" }
 kotlin-kapt          = { id = "org.jetbrains.kotlin.kapt",         version.ref = "kotlin" }
+kotlin-compose       = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 hilt-android         = { id = "com.google.dagger.hilt.android",    version.ref = "hilt" }
 kotlin-parcelize     = { id = "org.jetbrains.kotlin.plugin.parcelize", version.ref = "kotlin" }

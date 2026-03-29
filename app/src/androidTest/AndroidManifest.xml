@@ -1,12 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Manifest for the androidTest build variant.
-  Declares TestActivity so that createAndroidComposeRule<TestActivity>() can launch it.
+  Manifest for the androidTest build variant (test APK).
+  TestActivity is declared in app/src/debug/AndroidManifest.xml so it is merged
+  into the main debug APK and runs in process com.coughcounter. Declaring it here
+  (in the test APK) would give it process com.coughcounter.test, which causes
+  InstrumentationActivityInvoker to throw "Unable to resolve activity".
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
-        <activity
-            android:name=".TestActivity"
-            android:exported="false" />
-    </application>
-</manifest>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" />

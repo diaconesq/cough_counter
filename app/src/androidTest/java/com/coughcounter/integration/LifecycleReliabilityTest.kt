@@ -24,6 +24,7 @@ import com.coughcounter.monitoring.RecoveryAction
 import com.coughcounter.monitoring.RecoveryEvent
 import com.coughcounter.monitoring.RecoveryEventEmitter
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -102,12 +104,16 @@ class LifecycleReliabilityTest {
     // Helper
     // -----------------------------------------------------------------------
 
-    private fun buildDetectionEvent(type: EventType = EventType.COUGH): DetectionEvent =
+    private fun buildDetectionEvent(
+        type: EventType = EventType.COUGH,
+        onsetTimeS: Float = 1.0f,
+        endTimeS: Float = 1.35f,
+    ): DetectionEvent =
         DetectionEvent(
-            onsetTimeS = 1.0f,
-            peakTimeS = 1.15f,
-            endTimeS = 1.35f,
-            durationMs = 350f,
+            onsetTimeS = onsetTimeS,
+            peakTimeS = onsetTimeS + 0.15f,
+            endTimeS = endTimeS,
+            durationMs = (endTimeS - onsetTimeS) * 1000f,
             onsetRiseMs = 80f,
             peakSnrDb = 12.0f,
             peakFlux = 0.45f,
@@ -189,6 +195,10 @@ class LifecycleReliabilityTest {
             recoveryEmitter.recoveryFlow.take(1).toList(recoveredEvents)
         }
 
+        // Ensure the collector coroutine is subscribed before emitting
+        // (StandardTestDispatcher does not start launched coroutines until advanced)
+        advanceUntilIdle()
+
         // Replicate MonitoringForegroundService.checkAndEmitRecovery() logic
         val wasActive = prefs.getBoolean(PREF_MONITORING_WAS_ACTIVE, false)
         if (wasActive) {
@@ -227,32 +237,34 @@ class LifecycleReliabilityTest {
      *  - Total persisted events = 3 (pipeline recovered cleanly; no double-counting).
      */
     @Test
-    fun pipelineReconnectsAndPersistsEventsAfterSimulatedRestart() = testScope.runTest {
+    fun pipelineReconnectsAndPersistsEventsAfterSimulatedRestart() = runTest(UnconfinedTestDispatcher()) {
         val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
 
         // --- Phase 1: Pre-restart pipeline ---
         val fake1 = buildFakePipelinePair()
 
-        val pipelineJob1 = launch {
+        val pipelineJob1 = launch(start = CoroutineStart.UNDISPATCHED) {
             fake1.coordinator.detectionFlow().collect { event ->
                 repository.insertEvent(
                     detectedAtEpochMs = System.currentTimeMillis(),
                     source = CoughSource.AUTO,
                     confidence = event.confidence,
                     eventType = event.type,
-                )
+                ).getOrThrow() // surface any silent insert failure
             }
         }
 
-        // Inject 2 events through the first pipeline
+        // Inject 2 events through the first pipeline.
+        // Use non-overlapping time windows so the anti-duplicate suppression
+        // window (1 000 ms after each event's end) is not triggered.
+        // Event 1: onset=1.0 s, end=1.35 s → suppression window expires at 2.35 s
+        // Event 2: onset=4.0 s — 2 650 ms gap > 1 800 ms (suppress+merge), emitted clean
         fake1.detector.scheduleEvent(buildDetectionEvent(EventType.COUGH))
-        fake1.detector.scheduleEvent(buildDetectionEvent(EventType.THROAT_CLEAR))
+        fake1.detector.scheduleEvent(buildDetectionEvent(EventType.THROAT_CLEAR, onsetTimeS = 4.0f, endTimeS = 4.35f))
         fake1.engine.pushBuffer()
         fake1.engine.pushBuffer()
-        advanceUntilIdle()
-
-        pipelineJob1.cancel()
-        fake1.engine.close()
+        fake1.engine.close() // terminates detectionFlow() → all inserts complete
+        pipelineJob1.join()  // wait for all insertEvent() calls to finish
 
         // Verify phase 1 persisted 2 events
         val countAfterPhase1 = repository.getTotalDailyCount(today).first()
@@ -267,28 +279,26 @@ class LifecycleReliabilityTest {
         // --- Phase 2: Post-restart pipeline (new coordinator instance) ---
         val fake2 = buildFakePipelinePair()
 
-        val pipelineJob2 = launch {
+        val pipelineJob2 = launch(start = CoroutineStart.UNDISPATCHED) {
             fake2.coordinator.detectionFlow().collect { event ->
                 repository.insertEvent(
                     detectedAtEpochMs = System.currentTimeMillis(),
                     source = CoughSource.AUTO,
                     confidence = event.confidence,
                     eventType = event.type,
-                )
+                ).getOrThrow() // surface any silent insert failure
             }
         }
 
         // Inject 1 more event through the restarted pipeline
         fake2.detector.scheduleEvent(buildDetectionEvent(EventType.COUGH))
         fake2.engine.pushBuffer()
-        advanceUntilIdle()
+        fake2.engine.close() // terminates detectionFlow() → insert completes
+        pipelineJob2.join()  // wait for insertEvent() to finish
 
-        pipelineJob2.cancel()
-        fake2.engine.close()
-
-        // Verify phase 2 added 1 event (total = 3)
-        val totalAfterRestart = repository.getTotalDailyCount(today).first()
-        assertThat(totalAfterRestart).isEqualTo(3)
+        // Verify phase 2 added 1 event (total = 3) — query events directly
+        val allEventsAfterRestart = repository.observeEventsForDate(today).first()
+        assertThat(allEventsAfterRestart).hasSize(3)
 
         // Final state must be Active (pipeline reconnected)
         assertThat(stateHolder.state.value).isInstanceOf(MonitoringState.Active::class.java)
@@ -311,7 +321,7 @@ class LifecycleReliabilityTest {
      *  - PREF_MONITORING_WAS_ACTIVE is true after recovery.
      */
     @Test
-    fun pipelineRecoveredAfterMicrophoneUnavailableBlocked() = testScope.runTest {
+    fun pipelineRecoveredAfterMicrophoneUnavailableBlocked() = runTest(UnconfinedTestDispatcher()) {
         val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
 
         // Step 1: Enter MICROPHONE_UNAVAILABLE blocked state
@@ -337,23 +347,21 @@ class LifecycleReliabilityTest {
 
         // Step 4: New pipeline resumes — events are persisted correctly
         val fake = buildFakePipelinePair()
-        val pipelineJob = launch {
+        val pipelineJob = launch(start = CoroutineStart.UNDISPATCHED) {
             fake.coordinator.detectionFlow().collect { event ->
                 repository.insertEvent(
                     detectedAtEpochMs = System.currentTimeMillis(),
                     source = CoughSource.AUTO,
                     confidence = event.confidence,
                     eventType = event.type,
-                )
+                ).getOrThrow() // surface any silent insert failure
             }
         }
 
         fake.detector.scheduleEvent(buildDetectionEvent(EventType.COUGH))
         fake.engine.pushBuffer()
-        advanceUntilIdle()
-
-        pipelineJob.cancel()
-        fake.engine.close()
+        fake.engine.close() // terminates detectionFlow() → insert completes
+        pipelineJob.join()  // wait for insertEvent() to finish
 
         val count = repository.getTotalDailyCount(today).first()
         assertThat(count).isEqualTo(1)

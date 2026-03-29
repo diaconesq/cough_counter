@@ -27,6 +27,7 @@ import com.coughcounter.monitoring.RecoveryEvent
 import com.coughcounter.monitoring.RecoveryEventEmitter
 import com.coughcounter.notification.MonitoringNotificationManager
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -108,28 +110,36 @@ class MonitoringIntegrationTest {
     /**
      * Inject one synthetic COUGH DetectionEvent into the coordinator.
      * Verify that [CoughRepositoryImpl] stores a matching [CoughEvent].
+     *
+     * Uses [UnconfinedTestDispatcher] so the pipeline coroutine starts eagerly:
+     * detectionFlow() calls coughDetector.reset() immediately on launch, then suspends
+     * waiting for audio. We schedule the event *after* reset() runs so it isn't cleared.
      */
     @Test
-    fun pipelinePersistsDetection() = testScope.runTest {
+    fun pipelinePersistsDetection() = runTest(UnconfinedTestDispatcher()) {
         val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
         val syntheticEvent = buildDetectionEvent(EventType.COUGH)
 
-        // Wire coordinator → repository in a collection coroutine (simulates the service pipeline)
-        val pipelineJob = launch {
+        // Wire coordinator → repository. With CoroutineStart.UNDISPATCHED, launch{} always
+        // starts the pipeline body synchronously on the calling thread until the first
+        // real suspension (channel.receive()), regardless of dispatcher or thread context.
+        // This guarantees detectionFlow() calls reset() before control returns here.
+        val pipelineJob = launch(start = CoroutineStart.UNDISPATCHED) {
             coordinator.detectionFlow().collect { event ->
                 repository.insertEvent(
                     detectedAtEpochMs = System.currentTimeMillis(),
                     source = CoughSource.AUTO,
                     confidence = event.confidence,
                     eventType = event.type,
-                )
+                ).getOrThrow() // surface any insert failure immediately
             }
         }
 
-        // Inject the event: schedule it in the fake detector, then push a buffer to drive frames
+        // Schedule event AFTER reset() has run (otherwise reset() clears it)
         fakeCoughDetector.scheduleEvent(syntheticEvent)
-        fakeAudioEngine.pushBuffer()
-        advanceUntilIdle()
+        fakeAudioEngine.pushBuffer()   // pipeline resumes inline: event detected → insertEvent() → IO
+        fakeAudioEngine.close()        // terminates detectionFlow() after insert completes
+        pipelineJob.join()             // wait until IO transaction committed and pipeline finishes
 
         // Verify persisted event
         val events = repository.observeEventsForDate(today).first()
@@ -137,8 +147,6 @@ class MonitoringIntegrationTest {
         assertThat(events[0].eventType).isEqualTo(EventType.COUGH)
         assertThat(events[0].source).isEqualTo(CoughSource.AUTO)
         assertThat(events[0].isDeleted).isFalse()
-
-        pipelineJob.cancel()
     }
 
     // -----------------------------------------------------------------------
@@ -311,6 +319,10 @@ class MonitoringIntegrationTest {
         val collectJob = launch {
             recoveryEmitter.recoveryFlow.take(1).toList(recoveredEvents)
         }
+
+        // Ensure the collector coroutine is subscribed before emitting
+        // (StandardTestDispatcher does not start launched coroutines until advanced)
+        advanceUntilIdle()
 
         // Replicate MonitoringForegroundService.checkAndEmitRecovery() logic
         val wasActive = prefs.getBoolean(PREF_MONITORING_WAS_ACTIVE, false)
