@@ -77,6 +77,24 @@ class MonitoringForegroundService : Service() {
 
         // Audio format constants for mic availability check
         private const val SAMPLE_RATE = 16_000
+
+        /**
+         * Returns `true` if [ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE] should be used
+         * when calling [startForeground] for the given [state].
+         *
+         * On Android 14+ (API 34) the OS throws a [SecurityException] if
+         * `startForeground(..., FOREGROUND_SERVICE_TYPE_MICROPHONE)` is called without
+         * RECORD_AUDIO being granted. When the service enters the blocked state due to
+         * [BlockedReason.PERMISSION_DENIED_AUDIO] the audio permission is by definition absent,
+         * so we must omit the microphone service type and use
+         * [ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE] instead.
+         *
+         * Exposed as `internal` so unit tests can assert this decision without needing
+         * Android instrumentation or Robolectric.
+         */
+        internal fun requiresMicrophoneServiceType(state: MonitoringState): Boolean =
+            !(state is MonitoringState.Blocked &&
+                state.reason == BlockedReason.PERMISSION_DENIED_AUDIO)
     }
 
     @Inject
@@ -474,10 +492,19 @@ class MonitoringForegroundService : Service() {
     private fun startForegroundNotification(state: MonitoringState) {
         val notification = notificationManager.buildNotification(state)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Android 14+ throws SecurityException if FOREGROUND_SERVICE_TYPE_MICROPHONE is used
+            // without RECORD_AUDIO being granted. When the service is in PERMISSION_DENIED_AUDIO
+            // blocked state the permission is absent by definition, so use TYPE_NONE instead so
+            // the blocked-state notification can still be posted safely.
+            val serviceType = if (requiresMicrophoneServiceType(state)) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
+            }
             startForeground(
                 MonitoringNotificationManager.NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                serviceType,
             )
         } else {
             startForeground(MonitoringNotificationManager.NOTIFICATION_ID, notification)
