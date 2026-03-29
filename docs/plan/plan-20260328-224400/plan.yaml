@@ -194,6 +194,7 @@ tasks:
     verification:
       - Verify DSP spec defines candidate detection thresholds, refractory/debounce behavior, and expected event emission semantics.
       - Verify threshold configuration includes testable parameter ranges and tuning guidance for synthetic validation corpus.
+      - Verify spec now covers dual detection profiles (COUGH and THROAT_CLEAR) including the §7.4 classification logic and DetectionEvent.type field.
     acceptance_criteria_refs:
       - AC2
     review_security_sensitive: false
@@ -215,6 +216,7 @@ tasks:
     verification:
       - Verify event and daily aggregate schema supports timestamp edits, deletes, and deterministic recount behavior.
       - Verify documented invariants ensure daily totals are derived consistently from event-table truth.
+      - Verify DailyCount entity uses a composite PK of (local_date + event_type) so COUGH and THROAT_CLEAR aggregates are stored and queried independently.
     acceptance_criteria_refs:
       - AC2
       - AC3
@@ -288,8 +290,9 @@ tasks:
       - T8
     estimated_lines: 260
     verification:
-      - Verify detector emits normalized cough-event candidates from audio frames according to DSP spec.
-      - Verify unit tests cover threshold crossing, refractory windows, and false-positive suppression edge cases.
+      - Verify detector emits normalized detection-event candidates (COUGH and THROAT_CLEAR) from audio frames according to DSP spec.
+      - Verify dual-profile classification logic (§7.4) is implemented for throat_clear_profile parameters from thresholds.yaml.
+      - Verify unit tests cover threshold crossing, refractory windows, and false-positive suppression edge cases for both COUGH and THROAT_CLEAR profiles.
     acceptance_criteria_refs:
       - AC2
     review_security_sensitive: false
@@ -313,6 +316,8 @@ tasks:
       - Verify event insert writes timestamp row and daily aggregate increment/update occur transactionally.
       - Verify edit/delete operations trigger recount logic and preserve aggregate consistency invariants.
       - Verify STORAGE_WRITE_FAILED is emitted on repository/database write failures and no partial aggregate drift is committed.
+      - Verify DailyCount tracks COUGH and THROAT_CLEAR as separate rows keyed by (local_date, event_type); no unified single-row daily total exists.
+      - Verify CoughRepository exposes getDailyCount(date, eventType) returning the per-type count and getTotalDailyCount(date) returning the sum across all event types for that date.
     acceptance_criteria_refs:
       - AC2
       - AC3
@@ -392,9 +397,19 @@ tasks:
       - T8
       - T9
     estimated_lines: 220
+    files_targets_extended:
+      - test/samples/harness_config.yaml (template — configures tolerance_ms, min_confidence_override, event_type_filter)
+      - test/samples/annotations/ (directory convention: each recording foo.wav pairs with annotations/foo.wav.csv, columns: timestamp_ms, event_type, notes)
     verification:
-      - Verify detection harness evaluates synthetic cough and non-cough samples and reports precision/recall metrics for threshold tuning decisions.
-      - Verify measurable latency protocol: inject >=100 synthetic cough events, capture detected_at/persisted_at/daily_count_updated_at, and assert p95(daily_count_updated_at - detected_at) <= 2.0s with 100% of samples <= 2.5s.
+      - Verify harness accepts long recordings (.wav/.m4a, auto-resampled to 16kHz mono PCM) from test/samples/recordings/ and runs the full DSP detection pipeline over each recording in offline/batch mode.
+      - Verify each recording has a paired sidecar file at test/samples/annotations/{filename}.csv with columns: timestamp_ms, event_type (COUGH|THROAT_CLEAR), notes (optional); harness validates schema on load.
+      - Verify detections are matched to ground-truth annotations within a configurable tolerance window (default ±500ms, read from test/samples/harness_config.yaml).
+      - Verify per-recording report lists each ground-truth event as TP or FN (with nearest detection timestamp), and each unmatched detection as FP.
+      - Verify aggregate report outputs precision, recall, and F1 per event type (COUGH, THROAT_CLEAR) across all recordings processed in the run.
+      - Verify results are written to docs/qa/sample-validation-report.md including run timestamp and a snapshot of the active threshold and tolerance config.
+      - Verify short-clip folder fallback (test/samples/{cough,throat_clear,negative}/) is still supported and produces a spot-check report when long-recording inputs are absent.
+      - Verify harness handles a missing annotations file gracefully: treats the recording as unlabelled, runs the detector, and reports raw detections only (no crash, no skip).
+      - Verify harness_config.yaml supports tolerance_ms, min_confidence_override, and event_type_filter options and that each is reflected in the detection run and the report header.
       - Verify STORAGE_WRITE_FAILED is asserted by fault-injected persistence failure scenarios and monitoring remains safe without silent data loss.
     acceptance_criteria_refs:
       - AC2

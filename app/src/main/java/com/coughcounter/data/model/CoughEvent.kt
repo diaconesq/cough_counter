@@ -3,6 +3,7 @@ package com.coughcounter.data.model
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.coughcounter.domain.EventType
 
 /**
  * Represents a single detected or manually-entered cough event persisted in the local Room database.
@@ -49,6 +50,15 @@ data class CoughEvent(
      */
     @ColumnInfo(name = "confidence")
     val confidence: Float? = null,
+
+    /**
+     * The type of acoustic event detected.
+     * - [EventType.COUGH]        – explosive onset, 60–700 ms, BER ≥ 0.25.
+     * - [EventType.THROAT_CLEAR] – gradual onset, 60–400 ms, BER ≥ 0.20.
+     * Stored as TEXT (enum name) by Room.
+     */
+    @ColumnInfo(name = "event_type")
+    val eventType: EventType,
 
     /**
      * Optional free-text annotation supplied by the user. Max 500 characters enforced at the

@@ -1,0 +1,74 @@
+package com.coughcounter.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import com.coughcounter.data.model.CoughEvent
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * Room DAO for [CoughEvent] rows.
+ *
+ * All mutating queries are designed to be called within a [androidx.room.withTransaction] block
+ * managed by the repository layer, ensuring INV-1 consistency between cough_events and
+ * daily_counts at every commit boundary.
+ */
+@Dao
+interface CoughEventDao {
+
+    /**
+     * Inserts a new event row. Uses [OnConflictStrategy.ABORT] so that a duplicate primary key
+     * causes a constraint exception, which the repository maps to STORAGE_WRITE_FAILED.
+     */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(event: CoughEvent)
+
+    /**
+     * Soft-deletes the event with the given [id] if it is not already deleted.
+     * Returns the number of rows actually updated (0 = not found or already deleted, 1 = deleted).
+     */
+    @Query(
+        "UPDATE cough_events " +
+        "SET is_deleted = 1, updated_at_epoch_ms = :nowMs " +
+        "WHERE id = :id AND is_deleted = 0"
+    )
+    suspend fun softDelete(id: String, nowMs: Long): Int
+
+    /** Returns the event row regardless of [CoughEvent.isDeleted] status, or null if not found. */
+    @Query("SELECT * FROM cough_events WHERE id = :id")
+    suspend fun getById(id: String): CoughEvent?
+
+    /**
+     * Returns the count of non-deleted events attributed to [localDate] with [eventType].
+     * Used to recompute daily_counts after any mutation.
+     */
+    @Query(
+        "SELECT COUNT(*) FROM cough_events " +
+        "WHERE local_date = :localDate AND event_type = :eventType AND is_deleted = 0"
+    )
+    suspend fun countNonDeletedForDate(localDate: String, eventType: String): Int
+
+    /**
+     * Updates the free-text [note] for a non-deleted event.
+     * Returns 1 on success, 0 if the event is not found or already deleted.
+     * Does not touch daily_counts (note edits are count-neutral).
+     */
+    @Query(
+        "UPDATE cough_events " +
+        "SET note = :note, updated_at_epoch_ms = :nowMs " +
+        "WHERE id = :id AND is_deleted = 0"
+    )
+    suspend fun updateNote(id: String, note: String?, nowMs: Long): Int
+
+    /**
+     * Live Flow of all non-deleted events for [localDate], ordered by detection timestamp
+     * ascending. Emits a new list whenever the underlying data changes.
+     */
+    @Query(
+        "SELECT * FROM cough_events " +
+        "WHERE local_date = :localDate AND is_deleted = 0 " +
+        "ORDER BY detected_at_epoch_ms ASC"
+    )
+    fun observeEventsForDate(localDate: String): Flow<List<CoughEvent>>
+}

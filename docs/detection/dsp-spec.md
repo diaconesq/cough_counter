@@ -9,7 +9,7 @@
 
 ## 1. Scope and Objectives
 
-This specification defines a single-pass, real-time-capable heuristic digital signal processing (DSP) pipeline for detecting human cough events in a continuous 16 kHz mono PCM audio stream. The pipeline operates frame-by-frame, maintains a rolling noise floor estimate, identifies candidate cough onsets, validates event-level acoustic structure, suppresses duplicates, and emits a confidence-scored detection event.
+This specification defines a single-pass, real-time-capable heuristic digital signal processing (DSP) pipeline for detecting human **cough** and **throat clear** events in a continuous 16 kHz mono PCM audio stream. Both event types are first-class detection targets; mild events (lower energy, shorter duration) are explicitly in scope. The pipeline operates frame-by-frame, maintains a rolling noise floor estimate, identifies candidate onsets, validates event-level acoustic structure against a **dual-profile strategy** (COUGH profile and THROAT_CLEAR profile), suppresses duplicates, and emits a confidence-scored detection event with a `type` field (`COUGH` or `THROAT_CLEAR`).
 
 No machine-learning model is involved. All decisions are deterministic and reproducible given identical input.
 
@@ -177,16 +177,16 @@ snr_db[n] = rms_db[n] - noise_floor_db    # instantaneous SNR in dB
 
 ## 6. Candidate Trigger
 
-A frame becomes a **cough candidate trigger** when all four conditions are simultaneously true:
+A frame becomes a **detection candidate trigger** when all four conditions are simultaneously true:
 
 ```
-condition_1: snr_db[n]  >= min_peak_db_above_noise_floor   # = 8.0 dB
+condition_1: snr_db[n]  >= min_peak_db_above_noise_floor   # = 5.0 dB
 condition_2: flux[n]    >= spectral_flux_min                # = 0.12
-condition_3: ber[n]     >= band_energy_ratio_500_2000hz_min # = 0.35
+condition_3: ber[n]     >= band_energy_ratio_500_2000hz_min # = 0.25
 condition_4: zcr_min    <= zcr[n] <= zcr_max                # [0.05, 0.25]
 ```
 
-All four conditions are AND-combined. A candidate trigger marks **frame `n`** as a potential cough onset.
+All four conditions are AND-combined. A candidate trigger marks **frame `n`** as a potential cough or throat clear onset. Profile classification (COUGH vs THROAT_CLEAR) occurs later in §7.4 after event-level metrics are available.
 
 ### 6.1 Onset Frame
 
@@ -239,13 +239,39 @@ All five rules must pass for the event to proceed to confidence scoring:
 
 | Rule | Expression | Fail action |
 |------|-----------|-------------|
-| R1 Duration minimum | `duration_ms >= 120` | Reject (too short — click/pop) |
+| R1 Duration minimum | `duration_ms >= 60` | Reject (too short — click/pop) |
 | R2 Duration maximum | `duration_ms <= 700` | Reject (too long — speech/sustained noise) |
-| R3 Onset rise time | `onset_rise_ms <= 80` | Reject (gradual onset — not explosive enough) |
+| R3 Onset rise time | `onset_rise_ms <= 150` | Reject (onset too gradual — even for throat clear) |
 | R4 Decay present | `n_end > n_peak` | Reject (no measurable decay — likely DC offset artifact) |
 | R5 Positive SNR at peak | `peak_snr_db > 0` | Reject (peak not above noise floor) |
 
 If any rule fails, the candidate is **rejected** immediately; no confidence score is computed.
+
+> **Note on R3:** The COUGH profile applies `onset_rise_ms <= 80` ms. The THROAT_CLEAR profile applies `onset_rise_ms <= 150` ms (from `thresholds.yaml throat_clear_profile`). The validation step uses the relaxed 150 ms bound so that both profile types can proceed to §7.4 classification. An event that passes validation but only satisfies the 80 ms bound is eligible for both profiles; one exceeding 80 ms can only match THROAT_CLEAR.
+
+### 7.4 Dual-Profile Classification
+
+After validation, the pipeline classifies each event as **COUGH** or **THROAT_CLEAR** by computing a profile residual for each:
+
+```
+# COUGH profile match quality (lower residual = better match)
+cough_residual = (
+    max(0, onset_rise_ms - 80)          # penalty for slow onset
+  + max(0, 120 - duration_ms)           # penalty for duration below cough minimum
+  + max(0, duration_ms - 700)           # penalty for duration above cough maximum
+)
+
+# THROAT_CLEAR profile match quality
+throat_clear_residual = (
+    max(0, onset_rise_ms - 150)         # penalty for onset exceeding throat clear max
+  + max(0, 60 - duration_ms)            # penalty for duration below throat clear minimum
+  + max(0, duration_ms - 400)           # penalty for duration above throat clear maximum
+)
+
+event_type = "COUGH" if cough_residual <= throat_clear_residual else "THROAT_CLEAR"
+```
+
+The selected `event_type` is attached to the `DetectionEvent` (see §11). Confidence scoring (§8) is shared across both profiles.
 
 ---
 
@@ -261,7 +287,7 @@ Confidence is a weighted combination of four normalised sub-scores. Each sub-sco
 s_peak_db = clamp( (peak_snr_db - min_peak_db_above_noise_floor) / 12.0, 0.0, 1.0 )
 ```
 
-Interpretation: 0 at threshold (8 dB above noise), 1 at 20 dB above noise.
+Interpretation: 0 at threshold (5 dB above noise), 1 at 17 dB above noise.
 
 **S2 — Spectral Flux score:**
 
@@ -274,18 +300,18 @@ Interpretation: 0 at threshold (0.12), 1 at 0.50.
 **S3 — Band-Energy Ratio score:**
 
 ```
-s_ber = clamp( (peak_ber - band_energy_ratio_500_2000hz_min) / 0.45, 0.0, 1.0 )
+s_ber = clamp( (peak_ber - band_energy_ratio_500_2000hz_min) / 0.55, 0.0, 1.0 )
 ```
 
-Interpretation: 0 at threshold (0.35), 1 at 0.80.
+Interpretation: 0 at threshold (0.25), 1 at 0.80.
 
 **S4 — Duration fit score:**
 
-The duration score rewards events whose duration falls near the centre of the expected range [120, 700] ms. Centre = 410 ms, half-width = 290 ms.
+The duration score rewards events whose duration falls near the centre of the expected range [60, 700] ms. Centre = 380 ms, half-width = 320 ms.
 
 ```
-dur_centre_ms = (120 + 700) / 2.0            # = 410 ms
-dur_half_ms   = (700 - 120) / 2.0            # = 290 ms
+dur_centre_ms = (60 + 700) / 2.0             # = 380 ms
+dur_half_ms   = (700 - 60) / 2.0             # = 320 ms
 s_duration    = clamp( 1.0 - abs(duration_ms - dur_centre_ms) / dur_half_ms, 0.0, 1.0 )
 ```
 
@@ -317,9 +343,11 @@ Weights (must sum to 1.0):
 
 | Zone | Condition | Outcome |
 |------|-----------|---------|
-| ACCEPT | `confidence >= 0.72` | Emit cough detection event |
-| REVIEW | `0.55 <= confidence < 0.72` | Emit low-confidence event (flagged) |
-| REJECT | `confidence < 0.55` | Discard silently |
+| ACCEPT | `confidence >= 0.65` | Emit detection event (COUGH or THROAT_CLEAR) |
+| REVIEW | `0.45 <= confidence < 0.65` | Emit low-confidence event (flagged) |
+| REJECT | `confidence < 0.45` | Discard silently |
+
+> **False-positive note:** Lowered thresholds (0.65 / 0.45) will increase false-positive rate compared to the original (0.72 / 0.55). The manual correction UX (edit/delete + daily recount) is the primary mitigation. Threshold tuning with a real-world corpus is strongly recommended before production.
 
 ### 9.2 Hysteresis Logic
 
@@ -395,6 +423,7 @@ DetectionEvent(
     peak_ber          : float,   # maximum band-energy ratio in event
     confidence        : float,   # weighted confidence score [0,1]
     zone              : str,     # "ACCEPT" | "REVIEW"
+    type              : str,     # "COUGH" | "THROAT_CLEAR"  (from dual-profile §7.4)
     noise_floor_db    : float,   # noise floor at time of onset
     merged            : bool,    # True if this is a merged event
 )

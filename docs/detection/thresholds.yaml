@@ -42,13 +42,15 @@ noise_floor:
 # ------------------------------------------------------------
 trigger:
   # Condition 1: minimum instantaneous SNR above adaptive noise floor
-  min_peak_db_above_noise_floor: 8.0    # dB
+  # Lowered from 8.0 → 5.0 to catch mild cough and throat clear events
+  min_peak_db_above_noise_floor: 5.0    # dB
 
   # Condition 2: minimum half-wave-rectified spectral flux (onset detector)
   spectral_flux_min: 0.12               # normalised (0–1 scale, 257 bins)
 
   # Condition 3: minimum band-energy ratio 500–2000 Hz
-  band_energy_ratio_500_2000hz_min: 0.35
+  # Lowered from 0.35 → 0.25 to accommodate throat clear spectral shape
+  band_energy_ratio_500_2000hz_min: 0.25
 
   # Condition 4: ZCR must be within this inclusive range [min, max]
   zcr_range:
@@ -79,12 +81,13 @@ event_collection:
 # ------------------------------------------------------------
 event_validation:
   # R1 + R2: acceptable total event duration
+  # Lower bound reduced from 120 → 60 ms to catch short throat clear events
   duration_ms_range:
-    - 120     # minimum (ms) — shorter events are clicks/pops
+    - 60      # minimum (ms) — shorter events are clicks/pops
     - 700     # maximum (ms) — longer events are speech/sustained noise
 
-  # R3: onset must be rapid (explosive cough characteristic)
-  onset_rise_time_ms_max: 80     # ms from onset frame to peak frame
+  # R3: onset must be sufficiently rapid (cough profile uses 80 ms; throat clear profile overrides to 150 ms)
+  onset_rise_time_ms_max: 80     # ms from onset frame to peak frame (cough profile default)
 
   # R4: decay must exist (peak frame must not equal end frame)
   # Enforced as: n_end > n_peak  (coded rule, no numeric parameter)
@@ -93,7 +96,7 @@ event_validation:
   # Enforced as: peak_snr_db > 0  (coded rule, no numeric parameter)
 
   # Convenience derived values (informational, not used directly)
-  duration_ms_min: 120
+  duration_ms_min: 60
   duration_ms_max: 700
   post_peak_decay_ms_max: 400    # corresponds to decay_limit_frames * hop_length_ms
 
@@ -110,26 +113,32 @@ confidence:
 
   # Sub-score normalisation denominators
   # S1: score = clamp((peak_snr_db - trigger.min_peak_db_above_noise_floor) / s1_range, 0, 1)
-  s1_normalisation_range_db: 12.0   # maps [8 dB, 20 dB] → [0, 1]
+  s1_normalisation_range_db: 12.0   # maps [5 dB, 17 dB] → [0, 1]
 
   # S2: score = clamp((peak_flux - trigger.spectral_flux_min) / s2_range, 0, 1)
   s2_normalisation_range: 0.38      # maps [0.12, 0.50] → [0, 1]
 
   # S3: score = clamp((peak_ber - trigger.band_energy_ratio_500_2000hz_min) / s3_range, 0, 1)
-  s3_normalisation_range: 0.45      # maps [0.35, 0.80] → [0, 1]
+  s3_normalisation_range: 0.55      # maps [0.25, 0.80] → [0, 1]
 
   # S4: triangular score centred on duration midpoint
-  s4_duration_centre_ms: 410.0      # (120 + 700) / 2
-  s4_duration_half_width_ms: 290.0  # (700 - 120) / 2
+  s4_duration_centre_ms: 380.0      # (60 + 700) / 2
+  s4_duration_half_width_ms: 320.0  # (700 - 60) / 2
 
 # ------------------------------------------------------------
 # Accept / reject decision thresholds with hysteresis zones
 # ------------------------------------------------------------
 thresholds:
-  accept: 0.72     # confidence >= accept  → ACCEPT zone (emit event)
-  reject: 0.55     # confidence <  reject  → REJECT zone (discard)
+  # Lowered from 0.72 → 0.65 to catch mild events previously in the REVIEW zone
+  accept: 0.65     # confidence >= accept  → ACCEPT zone (emit event)
+  # Lowered from 0.55 → 0.45 to admit mild/throat-clear events into REVIEW zone
+  reject: 0.45     # confidence <  reject  → REJECT zone (discard)
   # REVIEW zone:   reject <= confidence < accept  (emit flagged event)
   # Zone order (high → low confidence): ACCEPT | REVIEW | REJECT
+  #
+  # NOTE: Lower accept/reject thresholds increase the false-positive rate.
+  # The manual correction UX (edit/delete + daily recount) is the critical mitigation.
+  # Threshold tuning with a real-world corpus is strongly recommended before production.
 
 # ------------------------------------------------------------
 # Anti-duplicate suppression
@@ -148,6 +157,27 @@ anti_duplicate:
     end_s:       max             # later of the two ends
     confidence:  max             # higher confidence wins
     count_delta: 1               # merged pair counts as +1 to cough counter
+
+# ------------------------------------------------------------
+# Dual-profile detection: COUGH vs THROAT_CLEAR
+# ------------------------------------------------------------
+# The base trigger and event_validation parameters above define the COUGH profile.
+# The THROAT_CLEAR profile overrides only the parameters listed below.
+# When an event passes validation, the pipeline selects the best-matching profile
+# (lowest residual from profile-specific thresholds) and emits DetectionEvent.type
+# as either "COUGH" or "THROAT_CLEAR".
+# ------------------------------------------------------------
+throat_clear_profile:
+  # Throat clears have a more gradual onset than explosive coughs
+  onset_rise_time_ms_max: 150        # ms (overrides event_validation.onset_rise_time_ms_max=80)
+
+  # Throat clears are typically shorter than full coughs
+  duration_ms_range:
+    - 60    # minimum (ms)
+    - 400   # maximum (ms)
+
+  # Throat clears tend to have softer BER (more mid-frequency spread)
+  band_energy_ratio_500_2000hz_min: 0.20   # overrides trigger.band_energy_ratio_500_2000hz_min=0.25
 
 # ------------------------------------------------------------
 # Numerical stability constants

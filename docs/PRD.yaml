@@ -3,8 +3,8 @@ version: 0.1.0
 status: draft
 user_stories:
   - as_a: user
-    i_want: my phone to count coughs continuously in the background
-    so_that: I can track cough frequency without manual logging
+    i_want: my phone to count my coughs AND throat clears continuously in the background
+    so_that: I can track cough and throat clear frequency without manual logging
   - as_a: user
     i_want: to review and correct detected cough events
     so_that: my daily counts remain accurate
@@ -16,10 +16,14 @@ scope:
     - Android app built with Kotlin using modular clean-ish architecture
     - Continuous cough monitoring via foreground service with persistent notification
     - On-device cough detection using MVP heuristic-first DSP pipeline
+    - Throat clear detection as a first-class detection target alongside cough detection
+    - Mild cough detection (lower-energy, shorter-duration cough events below typical thresholds)
     - Local persistence with Room for event timestamps and daily aggregate counts
     - Manual correction flows to edit or delete detected cough events
     - Reliability handling for service restarts, permission loss, and battery constraints
     - Explicit blocked-state UX when monitoring cannot run
+    - Annotated long-recording validation harness with ground-truth timestamp sidecar files
+    - Separate daily counts for COUGH vs THROAT_CLEAR event types
   out_of_scope:
     - Cloud sync, account system, or cross-device data sharing
     - Clinical diagnosis or medical advice
@@ -28,14 +32,22 @@ scope:
 acceptance_criteria:
   - criterion: Monitoring can run for 24 hours in foreground-service mode with persistent notification visible while active.
     verification: Instrumented test plus manual soak run on supported Android device confirms service stays active and records events while app UI is closed.
-  - criterion: When cough-like audio is detected, an event timestamp is stored and the corresponding daily count increments within 2 seconds.
-    verification: End-to-end test with synthetic audio injections validates timestamp row creation and daily aggregate update latency.
+  - criterion: When cough-like or throat-clear-like audio is detected (including mild events), an event timestamp is stored and the corresponding daily count increments within 2 seconds. Detection must achieve reasonable recall on mild cough and throat clear samples, accepting a higher false-positive rate mitigated by the manual correction UX.
+    verification: End-to-end test with synthetic audio injections — including mild cough samples and throat clear samples — validates timestamp row creation, daily aggregate update latency, and recall on expanded event types.
   - criterion: User can edit an event timestamp or delete an event, and daily totals recalculate correctly.
     verification: UI test suite performs edit and delete operations and asserts expected daily counts and event list values.
   - criterion: If required permissions are denied or microphone access is unavailable, app enters blocked state with actionable guidance.
     verification: Permission-state tests validate blocked-state screen content, CTA behavior, and prevention of silent monitoring failure.
   - criterion: All recorded data remains local to device with no outbound network sync.
     verification: Static config review plus network inspection during runtime shows no sync endpoints or upload traffic.
+  - criterion: |
+      Annotated long-recording validation harness:
+      - User provides long .wav/.m4a recordings in test/samples/recordings/ plus a paired sidecar annotation file at test/samples/annotations/{filename}.csv with columns: timestamp_ms, event_type (COUGH|THROAT_CLEAR), notes (optional).
+      - Harness runs the full DSP detection pipeline over each recording in offline/batch mode, matching detections to ground-truth events within a configurable tolerance window (default ±500ms, configurable via test/samples/harness_config.yaml).
+      - Reports per-recording: each ground-truth event classified as TP or FN (with nearest detection), each unmatched detection classified as FP.
+      - Reports aggregate: precision, recall, F1 per event type (COUGH, THROAT_CLEAR) across all recordings.
+      - Results written to docs/qa/sample-validation-report.md including run timestamp and threshold/tolerance config snapshot.
+    verification: Harness processes a set of annotated long recordings and produces docs/qa/sample-validation-report.md with per-recording TP/FP/FN breakdown and aggregate precision/recall/F1 per event type; exits gracefully with informational output when no annotated recordings are present; short-clip spot-check fallback still functions.
 needs_clarification:
   - question: What is the minimum Android API level target for initial release?
     context: Permissions, foreground-service behavior, and battery-management APIs differ significantly by API level.
@@ -46,6 +58,10 @@ needs_clarification:
   - question: What uptime SLA should be committed for continuous monitoring?
     context: 24/7 background behavior is constrained by OS power management and device-specific policies.
     impact: Defines measurable reliability targets, alerting thresholds, and acceptance test pass/fail gates.
+  - question: Should throat clears and coughs be counted separately or together in the daily total?
+    context: User feedback requests detection of both event types; it is unclear whether a single unified count or two distinct counters (COUGH vs THROAT_CLEAR) is preferred.
+    impact: Determines the DetectionEvent.type field usage, Room schema design (single aggregate vs per-type aggregates), and correction UX labelling.
+    status: RESOLVED — count separately. COUGH and THROAT_CLEAR are tracked as independent daily totals. DailyCount PK is (local_date + event_type). CoughRepository exposes getDailyCount(date, eventType) and getTotalDailyCount(date).
 features:
   - name: Continuous Background Monitoring
     overview: Foreground microphone service captures audio continuously with persistent notification and lifecycle recovery hooks.
@@ -132,6 +148,10 @@ decisions:
     rationale: Reduces initial complexity while preserving an upgrade path for precision improvements.
   - decision: Keep all user data personal-only on device with no cloud sync.
     rationale: Meets privacy intent and simplifies compliance and operations for initial release.
+  - decision: Expand detection targets beyond typical coughs to include throat clears and mild cough events.
+    rationale: User feedback explicitly requested both event types, including mild ones. Lower detection thresholds and a dual acoustic profile (COUGH / THROAT_CLEAR) are adopted; the resulting increase in false-positive rate is mitigated by the existing manual correction UX.
+  - decision: Annotation format for the validation harness uses CSV with columns — timestamp_ms (integer), event_type (COUGH|THROAT_CLEAR), notes (optional free-text).
+    rationale: CSV is human-editable without tooling, trivially parseable on-device and in scripts, and maps directly to the DetectionEvent schema. JSON was considered but rejected for its higher authoring friction when timestamps are entered manually.
 changes:
   - version: 0.1.0
     change: Initial draft PRD created from plan context, clarifications, and research highlights.
