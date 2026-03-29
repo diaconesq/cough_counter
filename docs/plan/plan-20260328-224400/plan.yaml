@@ -159,7 +159,7 @@ tasks:
   - task_id: T1
     title: Finalize Android reliability envelope and lifecycle policy
     agent: gem-researcher
-    status: pending
+    status: completed
     wave: 4
     dependencies:
       - T10
@@ -181,7 +181,7 @@ tasks:
   - task_id: T2
     title: Define heuristic DSP cough detection specification
     agent: gem-researcher
-    status: pending
+    status: completed
     wave: 1
     dependencies: []
     files_targets:
@@ -202,7 +202,7 @@ tasks:
   - task_id: T3
     title: Specify local data model and correction invariants
     agent: gem-implementer
-    status: pending
+    status: completed
     wave: 1
     dependencies: []
     files_targets:
@@ -225,7 +225,7 @@ tasks:
   - task_id: T4
     title: Define privacy and security guardrails for on-device-only operation
     agent: gem-reviewer
-    status: pending
+    status: completed
     wave: 1
     dependencies: []
     files_targets:
@@ -245,7 +245,7 @@ tasks:
   - task_id: T5
     title: Implement resilient foreground monitoring service with blocked-state UX hooks
     agent: gem-implementer
-    status: pending
+    status: completed
     wave: 5
     dependencies:
       - T1
@@ -278,7 +278,7 @@ tasks:
   - task_id: T6
     title: Implement DSP detection pipeline and event emission
     agent: gem-implementer
-    status: pending
+    status: completed
     wave: 2
     dependencies:
       - T2
@@ -300,7 +300,7 @@ tasks:
   - task_id: T7
     title: Implement Room persistence and correction-safe daily recounting
     agent: gem-implementer
-    status: pending
+    status: completed
     wave: 2
     dependencies:
       - T3
@@ -362,7 +362,7 @@ tasks:
   - task_id: T9
     title: Deliver event correction and daily summary user flows
     agent: gem-implementer
-    status: pending
+    status: completed
     wave: 4
     dependencies:
       - T7
@@ -385,7 +385,7 @@ tasks:
   - task_id: T10
     title: Execute early detection validation for accuracy and latency
     agent: gem-browser-tester
-    status: pending
+    status: completed
     wave: 3
     dependencies:
       - T6
@@ -506,3 +506,4 @@ tasks:
       - AC3
       - AC5
     review_security_sensitive: false
+

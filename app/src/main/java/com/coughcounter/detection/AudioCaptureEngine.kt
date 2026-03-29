@@ -36,7 +36,7 @@ import kotlinx.coroutines.isActive
  * Callers must hold [Manifest.permission.RECORD_AUDIO]; the annotation surfaces this requirement
  * at the call site.
  */
-class AudioCaptureEngine {
+class AudioCaptureEngine : AudioSource {
 
     // Audio constants (thresholds.yaml: framing)
     private val sampleRate = 16_000
@@ -58,7 +58,7 @@ class AudioCaptureEngine {
      * @throws SecurityException if [Manifest.permission.RECORD_AUDIO] is not granted.
      */
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
-    fun audioFlow(): Flow<ShortArray> = flow {
+    override fun audioFlow(): Flow<ShortArray> = flow {
         val minBufferBytes = AudioRecord.getMinBufferSize(
             sampleRate,
             channelConfig,

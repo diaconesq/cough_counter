@@ -20,7 +20,7 @@ import kotlin.math.min
  *
  * @param hopMs  Duration of one hop in milliseconds (default 10 ms from thresholds.yaml).
  */
-class CoughDetector(private val hopMs: Float = 10f) {
+open class CoughDetector(private val hopMs: Float = 10f) {
 
     // -----------------------------------------------------------------------
     // Thresholds (thresholds.yaml)
@@ -94,7 +94,7 @@ class CoughDetector(private val hopMs: Float = 10f) {
      * @param frameIndex Zero-based frame index used to derive timestamps.
      * @return A [DetectionEvent] when a complete cough is validated and scored; `null` otherwise.
      */
-    fun processFrame(features: FrameFeatures, frameIndex: Int): DetectionEvent? {
+    open fun processFrame(features: FrameFeatures, frameIndex: Int): DetectionEvent? {
         // First frame: initialise noise floor, skip trigger check
         if (noiseFloorDb == null) {
             noiseFloorDb = features.rmsDb
@@ -117,8 +117,7 @@ class CoughDetector(private val hopMs: Float = 10f) {
         return result
     }
 
-    /** Reset all internal state (noise floor, state machine). */
-    fun reset() {
+    open fun reset() {
         noiseFloorDb = null
         state = State.IDLE
         onsetFrame = 0

@@ -18,6 +18,7 @@ import com.coughcounter.data.model.CoughSource
 import com.coughcounter.data.repository.CoughRepository
 import com.coughcounter.detection.AudioCaptureEngine
 import com.coughcounter.detection.DetectionCoordinator
+import com.coughcounter.domain.LatencyProbe
 import com.coughcounter.notification.MonitoringNotificationManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -59,9 +60,19 @@ class MonitoringForegroundService : Service() {
         const val PREF_MONITORING_WAS_ACTIVE = "monitoring_was_active"
         const val PREF_BLOCKED_REASON = "blocked_reason"
 
+        /**
+         * Last known wall-clock time (epoch ms) at which the monitoring pipeline was running.
+         * Updated when the pipeline starts and every [HEARTBEAT_INTERVAL_MS]. Used to estimate
+         * the monitoring gap when a START_STICKY restart is detected.
+         */
+        const val PREF_LAST_RUNNING_TIME = "last_running_time_ms"
+
         // Microphone recovery policy (reliability-policy.md §5.3)
         private const val MIC_RETRY_INTERVAL_MS = 30_000L
         private const val MIC_MAX_RETRIES = 10
+
+        // Heartbeat interval for keeping PREF_LAST_RUNNING_TIME fresh
+        private const val HEARTBEAT_INTERVAL_MS = 60_000L
 
         // Audio format constants for mic availability check
         private const val SAMPLE_RATE = 16_000
@@ -79,6 +90,12 @@ class MonitoringForegroundService : Service() {
     @Inject
     lateinit var prefs: SharedPreferences
 
+    @Inject
+    lateinit var latencyProbeEmitter: LatencyProbeEmitter
+
+    @Inject
+    lateinit var recoveryEventEmitter: RecoveryEventEmitter
+
     // Detection pipeline components — created fresh each service start
     private var audioCaptureEngine: AudioCaptureEngine? = null
     private var detectionCoordinator: DetectionCoordinator? = null
@@ -90,6 +107,7 @@ class MonitoringForegroundService : Service() {
     // Tracks the active pipeline collection job so it can be cancelled independently
     private var pipelineJob: Job? = null
     private var recoveryJob: Job? = null
+    private var heartbeatJob: Job? = null
 
     // -----------------------------------------------------------------------
     // Lifecycle
@@ -117,8 +135,15 @@ class MonitoringForegroundService : Service() {
         }
 
         // null intent = START_STICKY restart by OS (reliability-policy.md §2.4)
-        val startReason = if (intent?.action == ACTION_START) "user" else "restart"
+        val isOsRestart = intent == null || intent.action != ACTION_START
+        val startReason = if (!isOsRestart) "user" else "restart"
         Log.d(TAG, "service_start reason=$startReason")
+
+        // Recovery detection: if monitoring was active and this is an OS restart,
+        // emit a RecoveryEvent so consumers can observe the gap.
+        if (isOsRestart) {
+            checkAndEmitRecovery()
+        }
 
         runPrechecksAndStartPipeline()
         return START_STICKY
@@ -216,20 +241,74 @@ class MonitoringForegroundService : Service() {
     @Suppress("MissingPermission") // checked in runPrechecksAndStartPipeline step 1
     private fun startMonitoringPipeline() {
         cancelPipelineJob()
+        cancelHeartbeatJob()
+
         val engine = AudioCaptureEngine()
         audioCaptureEngine = engine
         val coordinator = DetectionCoordinator(engine)
         detectionCoordinator = coordinator
 
+        // Record the start time so restart recovery can estimate the gap
+        val startTimeMs = System.currentTimeMillis()
+        prefs.edit().putLong(PREF_LAST_RUNNING_TIME, startTimeMs).apply()
+
+        // Heartbeat: keep PREF_LAST_RUNNING_TIME fresh for accurate gap estimation on restart
+        heartbeatJob = serviceScope.launch {
+            while (isActive) {
+                delay(HEARTBEAT_INTERVAL_MS)
+                prefs.edit().putLong(PREF_LAST_RUNNING_TIME, System.currentTimeMillis()).apply()
+            }
+        }
+
+        // Map from DetectionEvent.id → persisted CoughEvent.id for replacesId deduplication
+        val detectionIdToRepoId = HashMap<String, String>()
+
         pipelineJob = serviceScope.launch {
             try {
                 coordinator.detectionFlow().collect { event ->
-                    repository.insertEvent(
-                        detectedAtEpochMs = event.detectedAtMs,
+                    val detectedAtMs = System.currentTimeMillis()
+
+                    // replacesId deduplication: soft-delete the superseded event before inserting
+                    val replacesId = event.replacesId
+                    if (replacesId != null) {
+                        val originalRepoId = detectionIdToRepoId[replacesId]
+                        if (originalRepoId != null) {
+                            repository.softDeleteEvent(originalRepoId)
+                                .onFailure { e ->
+                                    Log.w(TAG, "replacesId soft-delete failed for $originalRepoId: ${e.message}")
+                                }
+                        }
+                    }
+
+                    // Insert the (new or merged) event
+                    val result = repository.insertEvent(
+                        detectedAtEpochMs = detectedAtMs,
                         source = CoughSource.AUTO,
                         confidence = event.confidence,
                         eventType = event.type,
                     )
+
+                    result.onSuccess { coughEvent ->
+                        // Track detection→repo ID mapping for future replacesId lookups
+                        detectionIdToRepoId[event.id] = coughEvent.id
+
+                        // Emit latency probe — daily_counts.updated_at_epoch_ms is set to the
+                        // same `:nowMs` as cough_events.updated_at_epoch_ms in the same
+                        // transaction (event-daily-contract.md §3.1), so both probe timestamps
+                        // are equal to coughEvent.updatedAtEpochMs.
+                        val persistedAtMs = coughEvent.updatedAtEpochMs
+                        latencyProbeEmitter.tryEmit(
+                            LatencyProbe(
+                                eventId = event.id,
+                                detectedAtEpochMs = detectedAtMs,
+                                persistedAtEpochMs = persistedAtMs,
+                                dailyCountUpdatedAtEpochMs = persistedAtMs,
+                            )
+                        )
+                    }
+                    result.onFailure { e ->
+                        Log.w(TAG, "insertEvent failed for detection ${event.id}: ${e.message}")
+                    }
                 }
             } catch (e: SecurityException) {
                 // RECORD_AUDIO revoked at runtime
@@ -470,9 +549,15 @@ class MonitoringForegroundService : Service() {
         recoveryJob = null
     }
 
+    private fun cancelHeartbeatJob() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+    }
+
     private fun cancelAllJobs() {
         cancelPipelineJob()
         cancelRecoveryJob()
+        cancelHeartbeatJob()
         // Cancelling serviceJob cascades to all child coroutines, triggering AudioRecord.release()
         // in AudioCaptureEngine.audioFlow()'s finally block
         serviceScope.cancel()
@@ -484,15 +569,26 @@ class MonitoringForegroundService : Service() {
 
     /** Exposes the shared state flow. Delegates to [MonitoringStateHolder]. */
     fun observeMonitoringState(): StateFlow<MonitoringState> = stateHolder.state
+
+    // -----------------------------------------------------------------------
+    // Recovery detection (START_STICKY restart gap estimation)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Checks if monitoring was active before a process kill (via [PREF_MONITORING_WAS_ACTIVE])
+     * and, if so, emits a [RecoveryEvent] with the estimated gap.
+     *
+     * `internal` so integration tests can call this directly without starting the full service.
+     */
+    internal fun checkAndEmitRecovery(nowMs: Long = System.currentTimeMillis()) {
+        val wasActive = prefs.getBoolean(PREF_MONITORING_WAS_ACTIVE, false)
+        if (!wasActive) return
+
+        val lastRunningMs = prefs.getLong(PREF_LAST_RUNNING_TIME, nowMs)
+        val estimatedGapMs = maxOf(0L, nowMs - lastRunningMs)
+        Log.d(TAG, "service_recovery_detected estimatedGapMs=$estimatedGapMs")
+        recoveryEventEmitter.tryEmit(
+            RecoveryEvent(restartedAtMs = nowMs, estimatedGapMs = estimatedGapMs)
+        )
+    }
 }
-
-// -----------------------------------------------------------------------
-// Extension: epoch timestamp from DetectionEvent
-// -----------------------------------------------------------------------
-// DetectionEvent uses floating-point stream-relative times; we derive an absolute
-// epoch timestamp using System.currentTimeMillis() at the moment of persistence.
-// This is the simplest correct approach — the service is the source of truth for
-// wall-clock time, and DSP onset times are relative to the stream start.
-private val com.coughcounter.detection.DetectionEvent.detectedAtMs: Long
-    get() = System.currentTimeMillis()
-

@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.flow
  * @param coughDetector       Frame-level state machine that emits raw [DetectionEvent] candidates.
  */
 class DetectionCoordinator(
-    private val audioCaptureEngine: AudioCaptureEngine,
+    private val audioCaptureEngine: AudioSource,
     private val featureExtractor: FeatureExtractor = FeatureExtractor(),
     private val coughDetector: CoughDetector = CoughDetector(),
 ) {
