@@ -8,6 +8,7 @@ import com.coughcounter.data.model.CoughSource
 import com.coughcounter.data.model.EventLabel
 import com.coughcounter.data.repository.CoughRepository
 import com.coughcounter.domain.EventType
+import com.coughcounter.monitoring.PlaybackSuppressionSignal
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,9 +25,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
+import kotlin.math.sqrt
 
 /**
  * ViewModel for the History screen and the Correction bottom sheet.
@@ -42,6 +46,7 @@ import javax.inject.Inject
 @HiltViewModel
 class HistoryViewModel @Inject constructor(
     private val repository: CoughRepository,
+    private val playbackSuppression: PlaybackSuppressionSignal,
 ) : ViewModel() {
 
     private val dateFormatter = DateTimeFormatter.ISO_LOCAL_DATE
@@ -97,6 +102,14 @@ class HistoryViewModel @Inject constructor(
 
     private var mediaPlayer: MediaPlayer? = null
     private var progressTickerJob: Job? = null
+
+    private val _snippetWaveforms = MutableStateFlow<Map<String, List<Float>>>(emptyMap())
+
+    /**
+     * Parsed waveform amplitude bars (0.0–1.0) keyed by event ID.
+     * Populated when a snippet is loaded for playback.
+     */
+    val snippetWaveforms: StateFlow<Map<String, List<Float>>> = _snippetWaveforms.asStateFlow()
 
     // ── Date selection ────────────────────────────────────────────────────────
 
@@ -163,20 +176,29 @@ class HistoryViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Changes the [EventType] of the event identified by [eventId].
+     * Atomically recounts both daily_counts buckets for the affected date.
+     */
+    fun updateEventType(eventId: String, newType: EventType) {
+        viewModelScope.launch {
+            repository.updateEventType(eventId, newType)
+        }
+    }
+
     // ── Playback actions ──────────────────────────────────────────────────────
 
     /**
      * Starts playing the WAV clip at [snippetPath] for the event identified by [eventId].
      *
-     * Emits [SnippetPlaybackState.Loading] immediately, then transitions to
-     * [SnippetPlaybackState.Playing] once the [MediaPlayer] is prepared.
-     * Emits [SnippetPlaybackState.Error] if the file does not exist on disk or preparation fails.
+     * Parses the waveform on IO (populates [snippetWaveforms]) then auto-seeks to
+     * `max(0, peakMs − 2000 ms)` so the loudest moment is centred in the clip.
      *
-     * MediaPlayer operations are dispatched to [Dispatchers.Main] as required by Android.
+     * Emits [SnippetPlaybackState.Loading] immediately, transitions to
+     * [SnippetPlaybackState.Playing] once prepared.
      */
     fun playSnippet(eventId: String, snippetPath: String) {
         viewModelScope.launch {
-            // Stop any existing playback first
             releasePlayer()
 
             if (!File(snippetPath).exists()) {
@@ -185,17 +207,26 @@ class HistoryViewModel @Inject constructor(
                 return@launch
             }
 
+            playbackSuppression.suppress()
             _snippetPlaybackState.value = SnippetPlaybackState.Loading(eventId)
+
+            // Parse waveform on IO thread so Main thread is never blocked.
+            val waveformBars = parseWaveform(snippetPath)
+            if (waveformBars.isNotEmpty()) {
+                _snippetWaveforms.value = _snippetWaveforms.value + (eventId to waveformBars)
+            }
 
             withContext(Dispatchers.Main) {
                 try {
                     val player = MediaPlayer().also { mediaPlayer = it }
                     player.setDataSource(snippetPath)
                     player.setOnCompletionListener {
+                        playbackSuppression.resume()
                         _snippetPlaybackState.value = SnippetPlaybackState.Idle
                         progressTickerJob?.cancel()
                     }
                     player.setOnErrorListener { _, what, extra ->
+                        playbackSuppression.resume()
                         _snippetPlaybackState.value = SnippetPlaybackState.Error(
                             eventId,
                             "MediaPlayer error: what=$what extra=$extra",
@@ -204,14 +235,26 @@ class HistoryViewModel @Inject constructor(
                         true
                     }
                     player.prepare()
-                    player.start()
 
                     val durationMs = player.duration.toLong()
-                    _snippetPlaybackState.value =
-                        SnippetPlaybackState.Playing(eventId, 0L, durationMs)
 
+                    // Auto-seek to peak − 2 s
+                    val seekMs = if (waveformBars.isNotEmpty() && durationMs > 0L) {
+                        val peakBar = waveformBars.indexOf(waveformBars.max())
+                        val peakMs = (peakBar.toLong() * durationMs) / waveformBars.size
+                        maxOf(0L, peakMs - 2_000L)
+                    } else 0L
+
+                    if (seekMs > 0L) {
+                        player.seekTo(seekMs.toInt())
+                    }
+
+                    player.start()
+                    _snippetPlaybackState.value =
+                        SnippetPlaybackState.Playing(eventId, seekMs, durationMs)
                     startProgressTicker(eventId, durationMs)
                 } catch (e: Exception) {
+                    playbackSuppression.resume()
                     releasePlayer()
                     _snippetPlaybackState.value =
                         SnippetPlaybackState.Error(eventId, e.message ?: "Unknown playback error")
@@ -227,10 +270,11 @@ class HistoryViewModel @Inject constructor(
     fun pauseSnippet() {
         val current = _snippetPlaybackState.value as? SnippetPlaybackState.Playing ?: return
         progressTickerJob?.cancel()
+        playbackSuppression.resume()
         viewModelScope.launch(Dispatchers.Main) {
             mediaPlayer?.pause()
             _snippetPlaybackState.value =
-                SnippetPlaybackState.Paused(current.eventId, current.progressMs)
+                SnippetPlaybackState.Paused(current.eventId, current.progressMs, current.durationMs)
         }
     }
 
@@ -238,9 +282,48 @@ class HistoryViewModel @Inject constructor(
      * Stops playback and resets state to [SnippetPlaybackState.Idle].
      */
     fun stopSnippet() {
+        playbackSuppression.resume()
         viewModelScope.launch(Dispatchers.Main) {
             releasePlayer()
             _snippetPlaybackState.value = SnippetPlaybackState.Idle
+        }
+    }
+
+    /**
+     * Resumes a paused snippet from where it left off.
+     * No-op if the current state is not [SnippetPlaybackState.Paused].
+     */
+    fun resumeSnippet() {
+        val current = _snippetPlaybackState.value as? SnippetPlaybackState.Paused ?: return
+        viewModelScope.launch(Dispatchers.Main) {
+            mediaPlayer?.let { player ->
+                playbackSuppression.suppress()
+                player.start()
+                _snippetPlaybackState.value =
+                    SnippetPlaybackState.Playing(current.eventId, current.progressMs, current.durationMs)
+                startProgressTicker(current.eventId, current.durationMs)
+            }
+        }
+    }
+
+    /**
+     * Seeks the active or paused snippet to [positionMs].
+     * No-op if no snippet is loaded.
+     */
+    fun seekSnippet(positionMs: Long) {
+        val current = _snippetPlaybackState.value
+        viewModelScope.launch(Dispatchers.Main) {
+            val player = mediaPlayer ?: return@launch
+            player.seekTo(positionMs.toInt())
+            when (current) {
+                is SnippetPlaybackState.Playing ->
+                    _snippetPlaybackState.value =
+                        SnippetPlaybackState.Playing(current.eventId, positionMs, current.durationMs)
+                is SnippetPlaybackState.Paused ->
+                    _snippetPlaybackState.value =
+                        SnippetPlaybackState.Paused(current.eventId, positionMs, current.durationMs)
+                else -> Unit
+            }
         }
     }
 
@@ -281,8 +364,48 @@ class HistoryViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Reads the WAV file at [snippetPath] (16 kHz mono 16-bit PCM, 44-byte header) and returns
+     * [numBars] normalised amplitude values (0.0–1.0) suitable for waveform visualisation.
+     *
+     * Returns an empty list if the file cannot be read or has insufficient samples.
+     * Always runs on [Dispatchers.IO].
+     */
+    private suspend fun parseWaveform(snippetPath: String, numBars: Int = 60): List<Float> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = File(snippetPath).readBytes()
+                val headerSize = 44
+                if (bytes.size <= headerSize) return@runCatching emptyList<Float>()
+
+                val numSamples = (bytes.size - headerSize) / 2  // 16-bit PCM
+                if (numSamples < numBars) return@runCatching emptyList<Float>()
+
+                val samplesPerBar = numSamples / numBars
+                val rms = FloatArray(numBars)
+                var maxRms = 0f
+
+                for (bar in 0 until numBars) {
+                    val byteStart = headerSize + bar * samplesPerBar * 2
+                    var sumSq = 0.0
+                    for (s in 0 until samplesPerBar) {
+                        val idx = byteStart + s * 2
+                        if (idx + 1 >= bytes.size) break
+                        val raw = (bytes[idx].toInt() and 0xFF) or (bytes[idx + 1].toInt() shl 8)
+                        val signed = if (raw >= 32768) raw - 65536 else raw
+                        sumSq += signed.toDouble() * signed.toDouble()
+                    }
+                    rms[bar] = sqrt(sumSq / samplesPerBar).toFloat()
+                    if (rms[bar] > maxRms) maxRms = rms[bar]
+                }
+
+                if (maxRms > 0f) rms.map { it / maxRms } else rms.map { 0f }
+            }.getOrDefault(emptyList())
+        }
+
     override fun onCleared() {
         super.onCleared()
+        playbackSuppression.resume()
         viewModelScope.launch(Dispatchers.Main) {
             releasePlayer()
         }

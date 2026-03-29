@@ -83,6 +83,19 @@ interface CoughEventDao {
     suspend fun updateLabel(id: String, label: EventLabel)
 
     /**
+     * Changes the [eventType] of a non-deleted event.
+     * Count-relevant: the caller must recount both the old and new event-type buckets.
+     * Returns 1 on success, 0 if the event is not found or already deleted.
+     * Pass [eventType] as the enum's [name] string (e.g. `EventType.THROAT_CLEAR.name`).
+     */
+    @Query(
+        "UPDATE cough_events " +
+        "SET event_type = :eventType, updated_at_epoch_ms = :nowMs " +
+        "WHERE id = :id AND is_deleted = 0"
+    )
+    suspend fun updateEventType(id: String, eventType: String, nowMs: Long): Int
+
+    /**
      * Records the app-private storage [path] of the WAV clip for the event identified by [id].
      */
     @Query("UPDATE cough_events SET snippet_path = :path WHERE id = :id")

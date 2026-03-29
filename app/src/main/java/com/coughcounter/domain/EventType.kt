@@ -18,3 +18,9 @@ enum class EventType {
     /** A throat-clear event: more gradual onset, typically shorter duration (60–400 ms). */
     THROAT_CLEAR,
 }
+
+/** Toggles between [EventType.COUGH] and [EventType.THROAT_CLEAR]. */
+fun EventType.toggle(): EventType = when (this) {
+    EventType.COUGH -> EventType.THROAT_CLEAR
+    EventType.THROAT_CLEAR -> EventType.COUGH
+}

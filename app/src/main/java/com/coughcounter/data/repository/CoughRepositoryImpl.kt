@@ -213,6 +213,24 @@ class CoughRepositoryImpl @Inject constructor(
     override suspend fun getEventById(eventId: String): CoughEvent? =
         coughEventDao.getById(eventId)
 
+    override suspend fun updateEventType(eventId: String, newType: EventType): Result<Unit> = safeDbOp {
+        transactionRunner {
+            val event = coughEventDao.getById(eventId) ?: return@transactionRunner
+            if (event.isDeleted || event.eventType == newType) return@transactionRunner
+
+            val nowMs = currentTimeMs()
+            coughEventDao.updateEventType(eventId, newType.name, nowMs)
+
+            // Recount old type bucket
+            val oldCount = coughEventDao.countNonDeletedForDate(event.localDate, event.eventType.name)
+            dailyCountDao.upsertWithCount(DailyCount(event.localDate, event.eventType, oldCount, nowMs))
+
+            // Recount new type bucket
+            val newCount = coughEventDao.countNonDeletedForDate(event.localDate, newType.name)
+            dailyCountDao.upsertWithCount(DailyCount(event.localDate, newType, newCount, nowMs))
+        }
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private fun epochMsToLocalDate(epochMs: Long): String =

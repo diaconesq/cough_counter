@@ -34,8 +34,13 @@ sealed class SnippetPlaybackState {
      *
      * @param eventId    The event whose WAV clip is paused.
      * @param progressMs Playback cursor position at the moment of pause, in milliseconds.
+     * Duration of the clip, in milliseconds.
      */
-    data class Paused(val eventId: String, val progressMs: Long) : SnippetPlaybackState()
+    data class Paused(
+        val eventId: String,
+        val progressMs: Long,
+        val durationMs: Long,
+    ) : SnippetPlaybackState()
 
     /**
      * An error occurred during playback preparation or execution.

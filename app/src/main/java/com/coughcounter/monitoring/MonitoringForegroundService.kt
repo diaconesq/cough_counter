@@ -140,6 +140,9 @@ class MonitoringForegroundService : Service() {
     @Inject
     lateinit var retentionManager: SnippetRetentionManager
 
+    @Inject
+    lateinit var playbackSuppression: PlaybackSuppressionSignal
+
     // Detection pipeline components — created fresh each service start
     private var audioCaptureEngine: AudioCaptureEngine? = null
     private var detectionCoordinator: DetectionCoordinator? = null
@@ -354,6 +357,10 @@ class MonitoringForegroundService : Service() {
                 coordinator.detectionFlow().collect { event ->
                     val detectedAtMs = System.currentTimeMillis()
 
+                    // Discard detections while the app is playing back a snippet clip so the
+                    // microphone doesn't pick up the speaker output as a real cough.
+                    if (playbackSuppression.isSuppressed) return@collect
+
                     // replacesId deduplication: soft-delete the superseded event before inserting
                     val replacesId = event.replacesId
                     if (replacesId != null) {
@@ -392,10 +399,13 @@ class MonitoringForegroundService : Service() {
                             )
                         )
 
-                        // Fire-and-forget: capture 4-second PCM snippet from ring buffer
+                        // Fire-and-forget: capture 4-second PCM snippet from ring buffer.
+                        // Wait 2 s before reading so the ring buffer accumulates 2 s of
+                        // post-cough audio, yielding ~2 s pre-cough + ~2 s post-cough.
                         val rb = ringBuffer
                         if (rb != null) {
                             serviceScope.launch(Dispatchers.IO) {
+                                delay(2_000L)
                                 val samples = rb.readLast(SNIPPET_CAPTURE_SAMPLES)
                                 val path = audioSnippetManager.writeClip(
                                     eventId = coughEvent.detectedAtEpochMs,
@@ -717,20 +727,20 @@ class MonitoringForegroundService : Service() {
     // -----------------------------------------------------------------------
 
     /**
-     * Plays a short 200 ms notification beep after each accepted detection event.
+     * Plays a short subtle pip after each accepted detection event.
      *
      * Uses [ToneGenerator] on [AudioManager.STREAM_NOTIFICATION] — lighter than MediaPlayer.
      * Silent when the device is in [AudioManager.RINGER_MODE_SILENT].
-     * The [ToneGenerator] is released 300 ms after the tone starts (on the service scope).
+     * Volume 45/100 and 80 ms duration keep it unobtrusive.
      */
     private fun playDetectionChime() {
         try {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             if (audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT) return
-            val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
-            toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 200)
+            val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45)
+            toneGen.startTone(ToneGenerator.TONE_SUP_PIP, 80)
             serviceScope.launch {
-                delay(300L)
+                delay(180L)
                 toneGen.release()
             }
         } catch (e: Exception) {

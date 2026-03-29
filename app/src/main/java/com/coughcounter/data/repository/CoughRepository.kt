@@ -154,4 +154,14 @@ interface CoughRepository {
      * Includes soft-deleted rows.
      */
     suspend fun getEventById(eventId: String): CoughEvent?
+
+    /**
+     * Changes the [eventType] of a non-deleted event and atomically recounts both the
+     * old and new daily_counts buckets.
+     *
+     * Count-relevant: decrements the old event type's daily bucket and increments the new one.
+     *
+     * @return [Result.success] on completion, or failure with [CoughCounterError.StorageWriteFailed].
+     */
+    suspend fun updateEventType(eventId: String, newType: EventType): Result<Unit>
 }

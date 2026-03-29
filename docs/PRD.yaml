@@ -1,5 +1,5 @@
 prd_id: cough-counter-prd
-version: 0.1.0
+version: 0.3.0
 status: draft
 user_stories:
   - as_a: user
@@ -11,6 +11,18 @@ user_stories:
   - as_a: user
     i_want: daily summaries and event-level timestamps stored on device
     so_that: I can inspect patterns over time privately
+  - as_a: user
+    i_want: to play back a short audio snippet of each detected event
+    so_that: I can verify or reject detections accurately
+  - as_a: user
+    i_want: to toggle an event between COUGH and THROAT_CLEAR directly in the history list
+    so_that: I can quickly fix misclassified event types without opening a correction sheet
+  - as_a: user
+    i_want: a waveform visualization during playback with auto-seek to the loudest moment
+    so_that: I can immediately hear the relevant part of the clip without scrubbing manually
+  - as_a: researcher
+    i_want: to label detected events as TP or FP and export labeled data
+    so_that: I can collect a training dataset to improve the detection model
 scope:
   in_scope:
     - Android app built with Kotlin using modular clean-ish architecture
@@ -24,6 +36,14 @@ scope:
     - Explicit blocked-state UX when monitoring cannot run
     - Annotated long-recording validation harness with ground-truth timestamp sidecar files
     - Separate daily counts for COUGH vs THROAT_CLEAR event types
+    - Audio snippet capture (2s pre + 2s post) for each detected event stored as 16kHz WAV
+    - In-history snippet playback with Canvas waveform visualization (60 bars, auto-seek to peak−2s, tap/drag scrub)
+    - Playback suppression signal to prevent self-detection during audio playback
+    - EventType toggle chip in History screen (COUGH ↔ THROAT_CLEAR, atomically recounts daily_counts)
+    - TP/FP/FN event labeling UI in History screen
+    - Export pipeline: ZIP of labeled WAV clips + metadata CSV for ML training
+    - Manual false-negative capture flow (FN Capture screen)
+    - Subtle detection chime (TONE_SUP_PIP, 80ms, 45% volume)
   out_of_scope:
     - Cloud sync, account system, or cross-device data sharing
     - Clinical diagnosis or medical advice
@@ -59,25 +79,40 @@ needs_clarification:
     context: 24/7 background behavior is constrained by OS power management and device-specific policies.
     impact: Defines measurable reliability targets, alerting thresholds, and acceptance test pass/fail gates.
   - question: Should throat clears and coughs be counted separately or together in the daily total?
-    context: User feedback requests detection of both event types; it is unclear whether a single unified count or two distinct counters (COUGH vs THROAT_CLEAR) is preferred.
-    impact: Determines the DetectionEvent.type field usage, Room schema design (single aggregate vs per-type aggregates), and correction UX labelling.
+    context: User feedback requests detection of both event types.
+    impact: Determines the DetectionEvent.type field usage, Room schema design, and correction UX labelling.
     status: RESOLVED — count separately. COUGH and THROAT_CLEAR are tracked as independent daily totals. DailyCount PK is (local_date + event_type). CoughRepository exposes getDailyCount(date, eventType) and getTotalDailyCount(date).
 features:
   - name: Continuous Background Monitoring
     overview: Foreground microphone service captures audio continuously with persistent notification and lifecycle recovery hooks.
-    status: planned
+    status: complete
   - name: On-Device Cough Detection MVP
     overview: Heuristic DSP detector identifies cough candidates; architecture allows optional later tiny TFLite confirmer.
-    status: planned
+    status: complete
   - name: Local Event and Daily Data Store
-    overview: Room schema stores event timestamps and daily counts, with query surfaces for timeline and summaries.
-    status: planned
+    overview: Room v3 schema stores event timestamps, daily counts per event type, label, snippet path, and DSP features JSON.
+    status: complete
   - name: Event Correction UX
-    overview: User-facing flows support editing or deleting detected events with immediate aggregate recalculation.
-    status: planned
+    overview: User-facing flows support editing or deleting detected events with immediate aggregate recalculation. Includes timestamp correction (delete+reinsert) and free-text note editing.
+    status: complete
   - name: Blocked-State Reliability UX
     overview: Explicit states and guidance handle permission loss, service termination, and device policy restrictions.
-    status: planned
+    status: complete
+  - name: EventType Toggle
+    overview: History screen chip toggles each event between COUGH and THROAT_CLEAR, atomically recounting both daily_counts buckets.
+    status: complete
+  - name: Audio Snippet Capture and Playback
+    overview: MonitoringForegroundService captures 2s pre + 2s post for each detected event as a 16kHz mono 16-bit WAV. History screen plays snippets with MediaPlayer; playback suppresses detection to prevent self-triggering.
+    status: complete
+  - name: Waveform Visualization
+    overview: 60-bar Canvas waveform rendered from WAV PCM in the History playback row. Auto-seeks to peakMs−2s on play. Tap/drag scrub repositions playback. Resume continues from paused position.
+    status: complete
+  - name: TP/FP/FN Labeling and Export
+    overview: FilterChip row in History allows TP/FP labeling per event. FN Capture screen adds missed events. Export pipeline produces ZIP of labeled WAV clips + metadata CSV for ML training.
+    status: complete
+  - name: Validation Harness
+    overview: Off-device JVM harness (DetectionHarness.kt) processes long annotated recordings, matches detections to ground-truth CSVs within ±500ms, and reports precision/recall/F1 per event type.
+    status: complete
 state_machines:
   - name: MonitoringServiceLifecycle
     states:
@@ -152,6 +187,20 @@ decisions:
     rationale: User feedback explicitly requested both event types, including mild ones. Lower detection thresholds and a dual acoustic profile (COUGH / THROAT_CLEAR) are adopted; the resulting increase in false-positive rate is mitigated by the existing manual correction UX.
   - decision: Annotation format for the validation harness uses CSV with columns — timestamp_ms (integer), event_type (COUGH|THROAT_CLEAR), notes (optional free-text).
     rationale: CSV is human-editable without tooling, trivially parseable on-device and in scripts, and maps directly to the DetectionEvent schema. JSON was considered but rejected for its higher authoring friction when timestamps are entered manually.
+  - decision: Snippet timing is 2s pre + 2s post the detection event end (not onset).
+    rationale: Detection fires at cough decay end. A raw readLast(4s) at that moment yields 4s pre + 0s post. A 2s post-capture delay before reading the ring buffer provides 2s pre + 2s post, centering the cough in the clip.
+  - decision: Playback self-detection suppression uses an AtomicBoolean singleton (PlaybackSuppressionSignal).
+    rationale: The MonitoringForegroundService only reads the flag (never observes it via Flow), so AtomicBoolean is sufficient without reactive overhead. ViewModel sets/clears it on Main/IO threads; AtomicBoolean guarantees visibility across threads.
+  - decision: WAV format for snippets is 16kHz, mono, 16-bit PCM with a 44-byte RIFF header.
+    rationale: Matches the AudioCaptureEngine sample rate and format; WavWriter produces this format. Standard enough for MediaPlayer playback and offline ML tooling.
+  - decision: Room @Query parameters do not support TypeConverters — enum fields must be passed as String (enum.name).
+    rationale: Room TypeConverters apply only to entity fields, not @Query method parameters. Passing EventType.name avoids KAPT errors and keeps queries portable.
+  - decision: Detection chime uses TONE_SUP_PIP at 80ms duration and 45% volume.
+    rationale: TONE_PROP_BEEP at 100% volume was too harsh. TONE_SUP_PIP is a standard supervisory pip that is audible but unobtrusive.
 changes:
   - version: 0.1.0
     change: Initial draft PRD created from plan context, clarifications, and research highlights.
+  - version: 0.2.0
+    change: Added EventType toggle, snippet capture/playback, TP/FP/FN labeling, export pipeline, playback suppression, validation harness, and FN Capture features. All features marked complete.
+  - version: 0.3.0
+    change: Added waveform visualization (60-bar Canvas, auto-seek to peak−2s, tap/drag scrub), resume-from-pause, seekSnippet. Updated snippet timing decision. Added architectural decisions for WAV format, Room @Query string params, playback suppression, and chime tuning.

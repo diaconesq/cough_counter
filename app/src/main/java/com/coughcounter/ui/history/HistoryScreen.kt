@@ -1,14 +1,19 @@
 package com.coughcounter.ui.history
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -52,7 +59,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,6 +71,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coughcounter.data.model.CoughEvent
 import com.coughcounter.data.model.EventLabel
 import com.coughcounter.domain.EventType
+import com.coughcounter.domain.toggle
 import com.coughcounter.ui.correction.CorrectionBottomSheet
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -87,6 +98,7 @@ fun HistoryScreen(
     val events by viewModel.events.collectAsStateWithLifecycle()
     val summary by viewModel.dailySummary.collectAsStateWithLifecycle()
     val playbackState by viewModel.snippetPlaybackState.collectAsStateWithLifecycle()
+    val waveforms by viewModel.snippetWaveforms.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -190,14 +202,18 @@ fun HistoryScreen(
                         SwipeToDeleteEventItem(
                             event = event,
                             playbackState = playbackState,
+                            waveform = waveforms[event.id] ?: emptyList(),
                             onDelete = {
                                 deletedEvent = event
                                 viewModel.deleteEvent(event.id)
                             },
                             onClick = { selectedEvent = event },
                             onLabelEvent = viewModel::labelEvent,
+                            onEventTypeChange = viewModel::updateEventType,
                             onPlaySnippet = viewModel::playSnippet,
                             onPauseSnippet = viewModel::pauseSnippet,
+                            onResumeSnippet = viewModel::resumeSnippet,
+                            onSeekSnippet = viewModel::seekSnippet,
                         )
                         HorizontalDivider()
                     }
@@ -302,9 +318,13 @@ private fun SwipeToDeleteEventItem(
     onDelete: () -> Unit,
     onClick: () -> Unit,
     playbackState: SnippetPlaybackState = SnippetPlaybackState.Idle,
+    waveform: List<Float> = emptyList(),
     onLabelEvent: (String, EventLabel) -> Unit = { _, _ -> },
+    onEventTypeChange: (String, EventType) -> Unit = { _, _ -> },
     onPlaySnippet: (String, String) -> Unit = { _, _ -> },
     onPauseSnippet: () -> Unit = {},
+    onResumeSnippet: () -> Unit = {},
+    onSeekSnippet: (Long) -> Unit = {},
 ) {
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -347,9 +367,13 @@ private fun SwipeToDeleteEventItem(
             event = event,
             onClick = onClick,
             playbackState = playbackState,
+            waveform = waveform,
             onLabelEvent = onLabelEvent,
+            onEventTypeChange = onEventTypeChange,
             onPlaySnippet = onPlaySnippet,
             onPauseSnippet = onPauseSnippet,
+            onResumeSnippet = onResumeSnippet,
+            onSeekSnippet = onSeekSnippet,
         )
     }
 }
@@ -362,9 +386,13 @@ fun EventItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     playbackState: SnippetPlaybackState = SnippetPlaybackState.Idle,
+    waveform: List<Float> = emptyList(),
     onLabelEvent: (String, EventLabel) -> Unit = { _, _ -> },
+    onEventTypeChange: (String, EventType) -> Unit = { _, _ -> },
     onPlaySnippet: (String, String) -> Unit = { _, _ -> },
     onPauseSnippet: () -> Unit = {},
+    onResumeSnippet: () -> Unit = {},
+    onSeekSnippet: (Long) -> Unit = {},
 ) {
     val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
     val time = Instant.ofEpochMilli(event.detectedAtEpochMs)
@@ -391,7 +419,7 @@ fun EventItem(
                 modifier = Modifier.width(72.dp),
             )
             AssistChip(
-                onClick = {},
+                onClick = { onEventTypeChange(event.id, event.eventType.toggle()) },
                 label = {
                     Text(
                         text = if (event.eventType == EventType.COUGH) "COUGH" else "THROAT CLEAR",
@@ -422,8 +450,11 @@ fun EventItem(
             SnippetPlaybackRow(
                 event = event,
                 playbackState = playbackState,
+                waveform = waveform,
                 onPlaySnippet = onPlaySnippet,
                 onPauseSnippet = onPauseSnippet,
+                onResumeSnippet = onResumeSnippet,
+                onSeekSnippet = onSeekSnippet,
             )
         }
     }
@@ -495,33 +526,120 @@ private fun LabelChipsRow(
 private fun SnippetPlaybackRow(
     event: CoughEvent,
     playbackState: SnippetPlaybackState,
+    waveform: List<Float> = emptyList(),
     onPlaySnippet: (String, String) -> Unit,
     onPauseSnippet: () -> Unit,
+    onResumeSnippet: () -> Unit = {},
+    onSeekSnippet: (Long) -> Unit = {},
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        when {
-            playbackState is SnippetPlaybackState.Loading &&
-                playbackState.eventId == event.id -> {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            when {
+                playbackState is SnippetPlaybackState.Loading &&
+                    playbackState.eventId == event.id -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(32.dp),
+                        strokeWidth = 2.dp,
+                    )
+                }
+
+                playbackState is SnippetPlaybackState.Playing &&
+                    playbackState.eventId == event.id -> {
+                    IconButton(
+                        onClick = onPauseSnippet,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("pause_snippet_${event.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Pause,
+                            contentDescription = "Pause",
+                            modifier = Modifier.size(32.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
+                playbackState is SnippetPlaybackState.Paused &&
+                    playbackState.eventId == event.id -> {
+                    IconButton(
+                        onClick = onResumeSnippet,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("play_snippet_${event.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Resume",
+                            modifier = Modifier.size(32.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
+                playbackState is SnippetPlaybackState.Error &&
+                    playbackState.eventId == event.id -> {
+                    Text(
+                        text = playbackState.message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("snippet_error_${event.id}"),
+                    )
+                }
+
+                else -> {
+                    // Idle or playing/paused a different event
+                    IconButton(
+                        onClick = { onPlaySnippet(event.id, event.snippetPath!!) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("play_snippet_${event.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Play",
+                            modifier = Modifier.size(32.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
             }
 
-            playbackState is SnippetPlaybackState.Playing &&
-                playbackState.eventId == event.id -> {
-                TextButton(
-                    onClick = onPauseSnippet,
-                    modifier = Modifier.testTag("pause_snippet_${event.id}"),
-                ) {
-                    Text("⏸ Pause", style = MaterialTheme.typography.labelMedium)
-                }
+            // Waveform / progress area
+            val progressMs = when {
+                playbackState is SnippetPlaybackState.Playing &&
+                    playbackState.eventId == event.id -> playbackState.progressMs
+                playbackState is SnippetPlaybackState.Paused &&
+                    playbackState.eventId == event.id -> playbackState.progressMs
+                else -> 0L
+            }
+            val durationMs = when {
+                playbackState is SnippetPlaybackState.Playing &&
+                    playbackState.eventId == event.id -> playbackState.durationMs
+                playbackState is SnippetPlaybackState.Paused &&
+                    playbackState.eventId == event.id -> playbackState.durationMs
+                else -> 0L
+            }
+
+            if (waveform.isNotEmpty() && durationMs > 0L) {
+                WaveformView(
+                    bars = waveform,
+                    progressMs = progressMs,
+                    durationMs = durationMs,
+                    onSeek = onSeekSnippet,
+                    modifier = Modifier.weight(1f),
+                )
+            } else if (playbackState is SnippetPlaybackState.Playing &&
+                playbackState.eventId == event.id
+            ) {
                 val progress = if (playbackState.durationMs > 0L) {
                     (playbackState.progressMs.toFloat() / playbackState.durationMs.toFloat())
                         .coerceIn(0f, 1f)
@@ -531,26 +649,58 @@ private fun SnippetPlaybackRow(
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
+    }
+}
 
-            playbackState is SnippetPlaybackState.Error &&
-                playbackState.eventId == event.id -> {
-                Text(
-                    text = playbackState.message,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("snippet_error_${event.id}"),
-                )
-            }
+// ── Waveform canvas ────────────────────────────────────────────────────────────
 
-            else -> {
-                // Idle, Paused (any event), Playing a different event
-                TextButton(
-                    onClick = { onPlaySnippet(event.id, event.snippetPath!!) },
-                    modifier = Modifier.testTag("play_snippet_${event.id}"),
-                ) {
-                    Text("▶ Play", style = MaterialTheme.typography.labelMedium)
+@Composable
+private fun WaveformView(
+    bars: List<Float>,
+    progressMs: Long,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val playedColor = MaterialTheme.colorScheme.primary
+    val unplayedColor = MaterialTheme.colorScheme.surfaceVariant
+    val progressFraction = if (durationMs > 0L) {
+        (progressMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Canvas(
+        modifier = modifier
+            .height(40.dp)
+            .pointerInput(durationMs) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val fraction = (down.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    onSeek((fraction * durationMs).toLong())
+                    drag(down.id) { change ->
+                        change.consume()
+                        val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        onSeek((frac * durationMs).toLong())
+                    }
                 }
-            }
+            },
+    ) {
+        if (bars.isEmpty()) return@Canvas
+        val numBars = bars.size
+        val gap = 1.dp.toPx()
+        val totalGaps = gap * (numBars - 1)
+        val barWidth = ((size.width - totalGaps) / numBars).coerceAtLeast(1f)
+
+        bars.forEachIndexed { i, amplitude ->
+            val x = i * (barWidth + gap)
+            val barHeight = (amplitude * size.height).coerceAtLeast(2.dp.toPx())
+            val top = (size.height - barHeight) / 2f
+            val barFraction = x / size.width
+            drawRect(
+                color = if (barFraction <= progressFraction) playedColor else unplayedColor,
+                topLeft = Offset(x, top),
+                size = Size(barWidth, barHeight),
+            )
         }
     }
 }
