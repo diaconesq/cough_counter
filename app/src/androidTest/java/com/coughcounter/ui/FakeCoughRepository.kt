@@ -3,6 +3,7 @@ package com.coughcounter.ui
 import com.coughcounter.data.model.CoughEvent
 import com.coughcounter.data.model.CoughSource
 import com.coughcounter.data.model.DailyCount
+import com.coughcounter.data.model.EventLabel
 import com.coughcounter.data.repository.CoughRepository
 import com.coughcounter.domain.EventType
 import kotlinx.coroutines.flow.Flow
@@ -28,6 +29,8 @@ class FakeCoughRepository : CoughRepository {
     val softDeletedIds = mutableListOf<String>()
     val editedNotes = mutableListOf<Pair<String, String?>>()
     val editedTimestamps = mutableListOf<Pair<String, Long>>()
+    val updatedLabels = mutableListOf<Pair<String, EventLabel>>()
+    val updatedSnippetPaths = mutableListOf<Pair<String, String>>()
     /** Set to true when [insertEvent] is called with [CoughSource.MANUAL] (i.e. an undo-delete). */
     var undoDeleteCalled: Boolean = false
 
@@ -44,6 +47,8 @@ class FakeCoughRepository : CoughRepository {
         softDeletedIds.clear()
         editedNotes.clear()
         editedTimestamps.clear()
+        updatedLabels.clear()
+        updatedSnippetPaths.clear()
         undoDeleteCalled = false
     }
 
@@ -162,4 +167,29 @@ class FakeCoughRepository : CoughRepository {
                 }
                 .sortedByDescending { it.localDate }
         }
+
+    // ── Detection-review / export stubs (Wave 2) ──────────────────────────────
+
+    override suspend fun updateEventLabel(eventId: String, label: EventLabel) {
+        updatedLabels.add(eventId to label)
+        _events.value = _events.value.map { e ->
+            if (e.id == eventId) e.copy(label = label) else e
+        }
+    }
+
+    override suspend fun updateEventSnippetPath(eventId: String, path: String) {
+        updatedSnippetPaths.add(eventId to path)
+        _events.value = _events.value.map { e ->
+            if (e.id == eventId) e.copy(snippetPath = path) else e
+        }
+    }
+
+    override fun getEventsForExport(): Flow<List<CoughEvent>> =
+        _events.map { list ->
+            list.filter { !it.isDeleted && it.label != EventLabel.UNREVIEWED }
+                .sortedBy { it.detectedAtEpochMs }
+        }
+
+    override suspend fun getEventById(eventId: String): CoughEvent? =
+        _events.value.find { it.id == eventId }
 }

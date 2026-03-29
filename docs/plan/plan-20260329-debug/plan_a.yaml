@@ -1,0 +1,1224 @@
+plan_id: plan-20260329-debug
+objective: |
+  Add a detection review and debugging system that lets the user audit every detection event,
+  capture missed coughs, label true/false positives, and export labeled data for threshold tuning.
+created_at: "2026-03-29T00:00:00Z"
+created_by: gem-planner
+status: pending_approval
+research_confidence: high
+
+plan_metrics:
+  wave_1_task_count: 2
+  total_dependencies: 14
+  risk_score: medium
+
+tldr: |
+  Six-wave plan adding snippet capture, labeling, FN recording, and export to the cough counter app.
+  Wave 1 lays the parallel data foundation: Room entity extensions (label + snippetPath +
+  featuresJson columns) and a standalone AudioSnippetManager / WavWriter for WAV file I/O.
+  Wave 2 wires the MIGRATION_2_3 schema upgrade and extends the CoughRepository API — both tasks
+  are independent of each other and run in parallel.
+  Wave 3 wires the 30 s PCM ring buffer and snippet capture into MonitoringForegroundService (plus
+  the detection chime), and scaffolds HistoryViewModel with label/playback state — two parallel tasks.
+  Wave 4 delivers the HistoryScreen label chips + playback controls and the Dashboard "I Just Coughed"
+  FN capture button — two independent UI tasks running in parallel.
+  Wave 5 builds the labeled-data ExportManager (ZIP: WAV clips + labels.csv + features.json) and the
+  SnippetRetentionManager (7-day / 500-clip cap) in parallel, sharing no files.
+  Wave 6 adds the ExportScreen, ExportViewModel, and ShareSheet integration.
+
+open_questions:
+  - Should the detection chime respect the device ringer/silent mode (STREAM_RING) or always play
+    through STREAM_NOTIFICATION? Recommend STREAM_NOTIFICATION for unobtrusive feedback.
+  - Should the "I Just Coughed" button be hidden entirely (vs. disabled) when monitoring is stopped?
+  - For the export ZIP filename, use a UTC timestamp suffix or the date-range of the exported events?
+  - Should labeling a detection as FALSE_POSITIVE immediately hide it from the daily count, or only
+    after a separate user-triggered "apply corrections" action?
+
+pre_mortem:
+  overall_risk_level: medium
+  critical_failure_modes:
+    - scenario: |
+        MIGRATION_2_3 SQL contains a type error or a missing DEFAULT clause, causing an
+        IllegalStateException on database open for users upgrading from v2, effectively
+        bricking the installed app until an uninstall/reinstall.
+      likelihood: medium
+      impact: critical
+      mitigation: |
+        Write a Room MigrationTestHelper instrumented test (running 1→2→3 and 2→3 on a
+        copy of the exported v2 schema JSON) as part of task-db-migration before merging
+        Wave 2. Also run ./gradlew generateRoomSchemas and verify the exported v3 JSON
+        matches the MIGRATION_2_3 SQL before committing.
+    - scenario: |
+        PcmRingBuffer allocates 480 000 shorts (~960 KB) at service start; on a low-memory
+        device this triggers an OutOfMemoryError, crashing the foreground service.
+      likelihood: low
+      impact: high
+      mitigation: |
+        Lazy-allocate the ring buffer only after AudioRecord.STATE_INITIALIZED succeeds.
+        Catch OutOfMemoryError, log a warning, and continue in no-clip mode so monitoring
+        still functions even without snippet capture.
+    - scenario: |
+        Snippet WAV files accumulate faster than the retention janitor runs (high-detection
+        day exceeding 500 clips), exhausting app-private storage and causing AudioRecord
+        to fail its next read() call.
+      likelihood: low
+      impact: medium
+      mitigation: |
+        Run SnippetRetentionManager.prune() at both application startup and at
+        MonitoringForegroundService start (ACTION_START path). Additionally trigger a prune
+        check after every 50th new clip write inside AudioSnippetManager.
+    - scenario: |
+        Export ZIP is written to cacheDir but never cleaned up if the user dismisses the
+        ShareSheet, leaking multi-megabyte files across sessions.
+      likelihood: medium
+      impact: low
+      mitigation: |
+        ExportManager exposes deleteExportCache() called at the start of each new export
+        run, deleting any prior staging ZIP. Alternatively schedule a WorkManager cleanup
+        24 h after creation.
+  assumptions:
+    - AudioRecord is already configured at 16 kHz / mono / ENCODING_PCM_16BIT by
+      AudioCaptureEngine; the ring buffer reuses this format without reconfiguration.
+    - The existing MonitoringForegroundService SupervisorJob coroutine scope is safe to
+      launch snippet-capture IO coroutines from.
+    - SoundPool can pre-load a short OGG asset from res/raw/ without additional permissions.
+    - FileProvider will be declared in AndroidManifest.xml as part of task-export-manager;
+      no INTERNET permission is required for local ShareSheet sharing.
+    - CoughRepository.insertEvent() is the sole write path for CoughEvent rows; no bypass
+      of the repository layer exists in the current codebase.
+
+implementation_specification:
+  code_structure: |
+    New packages:
+      com.coughcounter.data.audio    — WavWriter, AudioSnippetManager, SnippetRetentionManager
+      com.coughcounter.data.export   — ExportManager
+      com.coughcounter.ui.export     — ExportViewModel, ExportScreen, ExportState
+
+    Extended packages:
+      com.coughcounter.data.model    — EventLabel (new enum); CoughEvent + 3 columns
+      com.coughcounter.data.db       — CoughCounterDatabase v3 + MIGRATION_2_3; CoughEventDao new queries
+      com.coughcounter.data.di       — DataModule updated (MIGRATION_2_3 + new @Provides bindings)
+      com.coughcounter.data.repository — CoughRepository / Impl: updateLabel, updateSnippetPath,
+                                          getAllEventsForExport
+      com.coughcounter.monitoring    — PcmRingBuffer (new); MonitoringForegroundService extended
+      com.coughcounter.ui.history    — HistoryViewModel extended; SnippetPlaybackState (new);
+                                       HistoryScreen extended
+      com.coughcounter.ui.dashboard  — DashboardScreen + DashboardViewModel extended
+      com.coughcounter.ui.navigation — AppNavigation: export route added
+
+  affected_areas:
+    - data/model (CoughEvent entity, new EventLabel enum)
+    - data/db (CoughCounterDatabase version bump to 3, MIGRATION_2_3, CoughEventDao new queries)
+    - "data/di (DataModule: MIGRATION_2_3 registered, AudioSnippetManager + ExportManager provided)"
+    - "data/repository (CoughRepository interface + impl: updateLabel, updateSnippetPath, getAllEventsForExport)"
+    - "data/audio (new package: AudioSnippetManager, WavWriter, SnippetRetentionManager)"
+    - "data/export (new package: ExportManager)"
+    - "monitoring (PcmRingBuffer new class; MonitoringForegroundService: ring buffer + chime + missed-cough)"
+    - "ui/history (HistoryViewModel: label + playback state; SnippetPlaybackState; HistoryScreen: label + playback UI)"
+    - "ui/dashboard (DashboardScreen: FN button + export nav; DashboardViewModel: captureMissedCough)"
+    - "ui/export (new package: ExportViewModel, ExportScreen)"
+    - "ui/navigation (AppNavigation: export route)"
+
+  component_details:
+    - component: EventLabel
+      responsibility: |
+        Enum encoding the user's manual verdict on a detection event. Stored as TEXT via Room's
+        default enum mapping. Default value is UNREVIEWED so all new and migrated rows start neutral.
+      interfaces:
+        - "enum class EventLabel { UNREVIEWED, TRUE_POSITIVE, FALSE_POSITIVE }"
+
+    - component: CoughEvent (extended)
+      responsibility: |
+        Gains three new Room columns to support the review system. All are additive and
+        backward-compatible with existing query call sites.
+      interfaces:
+        - "val label: EventLabel = EventLabel.UNREVIEWED  // @ColumnInfo(name=\"label\", defaultValue=\"UNREVIEWED\")"
+        - "val snippetPath: String? = null                // absolute path inside getFilesDir()/snippets/"
+        - "val featuresJson: String? = null              // JSON-serialised DetectionEvent feature vector"
+
+    - component: MIGRATION_2_3
+      responsibility: |
+        ALTER TABLE cough_events to add the three new columns. Uses SQL DEFAULT so existing
+        rows are valid without a table recreation.
+      interfaces:
+        - "ALTER TABLE cough_events ADD COLUMN label TEXT NOT NULL DEFAULT 'UNREVIEWED'"
+        - "ALTER TABLE cough_events ADD COLUMN snippet_path TEXT"
+        - "ALTER TABLE cough_events ADD COLUMN features_json TEXT"
+
+    - component: WavWriter
+      responsibility: |
+        Stateless object that serialises a ShortArray of int16 PCM samples into a valid
+        RIFF/WAVE byte array (44-byte header + raw samples) at 16 kHz mono. Handles
+        little-endian byte ordering.
+      interfaces:
+        - "fun encode(samples: ShortArray, sampleRateHz: Int = 16_000): ByteArray"
+
+    - component: AudioSnippetManager
+      responsibility: |
+        Manages WAV clip files in {context.filesDir}/snippets/. All operations run on
+        Dispatchers.IO. Enforces app-private storage (getFilesDir, never external storage).
+      interfaces:
+        - "suspend fun writeClip(eventId: String, samples: ShortArray): String  // returns abs path"
+        - "suspend fun readClipBytes(path: String): ByteArray?                  // null = file absent"
+        - "suspend fun deleteClip(path: String)                                 // no-op if missing"
+        - "fun listAllClips(): List<SnippetMeta>  // (path: String, sizeBytes: Long, lastModifiedMs: Long)"
+
+    - component: PcmRingBuffer
+      responsibility: |
+        Thread-safe circular ShortArray holding 30 s of int16 PCM at 16 kHz
+        (capacity = 480 000 frames). write() is called from the audio capture loop;
+        readLast() extracts the N most recent frames in chronological order.
+      interfaces:
+        - "fun write(buf: ShortArray, offset: Int, length: Int)"
+        - "fun readLast(nFrames: Int): ShortArray"
+
+    - component: MonitoringForegroundService (extended)
+      responsibility: |
+        Allocates PcmRingBuffer lazily after AudioRecord.STATE_INITIALIZED. Writes each
+        captured PCM frame to the ring buffer. On accepted DetectionEvent: captures the
+        last 64 000 samples (4 s), serialises detection features to JSON, writes WAV clip via
+        AudioSnippetManager, calls repo.updateSnippetPath(). Plays chime via pre-loaded
+        SoundPool. Handles ACTION_CAPTURE_MISSED_COUGH intent by capturing ring buffer tail,
+        inserting a MANUAL CoughEvent, and writing a FN clip.
+      interfaces:
+        - "const val ACTION_CAPTURE_MISSED_COUGH = \"com.coughcounter.monitoring.ACTION_CAPTURE_MISSED_COUGH\""
+
+    - component: CoughRepository (extended)
+      responsibility: |
+        Three new mutation/query methods for the review system. All follow the existing
+        safeDbOp + transactionRunner conventions.
+      interfaces:
+        - "suspend fun updateLabel(eventId: String, label: EventLabel): Result<Unit>"
+        - "suspend fun updateSnippetPath(eventId: String, path: String?): Result<Unit>"
+        - "suspend fun getAllEventsForExport(): List<CoughEvent>  // non-deleted, ordered by detected_at ASC"
+
+    - component: SnippetPlaybackState
+      responsibility: |
+        Sealed class representing the MediaPlayer lifecycle for clip playback inside
+        HistoryViewModel. Drives the playback control UI in HistoryScreen.
+      interfaces:
+        - "sealed class SnippetPlaybackState"
+        - "  object Idle"
+        - "  data class Playing(val eventId: String, val progressFraction: Float)"
+        - "  data class Paused(val eventId: String)"
+        - "  data class Error(val message: String)"
+
+    - component: HistoryViewModel (extended)
+      responsibility: |
+        New label and playback capabilities alongside existing date/event observation.
+        Owns a MediaPlayer instance; releases it in onCleared(). AudioSnippetManager
+        is constructor-injected via Hilt.
+      interfaces:
+        - "fun labelEvent(eventId: String, label: EventLabel)"
+        - "fun playSnippet(event: CoughEvent)"
+        - "fun pauseSnippet()"
+        - "fun stopSnippet()"
+        - "val snippetPlaybackState: StateFlow<SnippetPlaybackState>"
+
+    - component: ExportManager
+      responsibility: |
+        Queries all non-deleted CoughEvents, reads associated WAV clips, and writes a ZIP
+        archive to cacheDir containing labels.csv, features.json, and clips/{id}.wav.
+        Returns a content:// FileProvider URI for ShareSheet.
+      interfaces:
+        - "suspend fun buildExportZip(): Uri  // content:// FileProvider URI"
+        - "suspend fun deleteExportCache()    // removes previous staging ZIP"
+
+    - component: SnippetRetentionManager
+      responsibility: |
+        Enforces the two-tier retention policy: delete clips older than 7 days, then
+        delete oldest clips until count <= 500. Nullifies snippet_path in DB for each
+        deleted clip via repo.updateSnippetPath(eventId, null).
+      interfaces:
+        - "suspend fun prune()"
+
+  dependencies:
+    - component: MonitoringForegroundService
+      relationship: Composes PcmRingBuffer; injects AudioSnippetManager and CoughRepository
+    - component: HistoryViewModel
+      relationship: Injects CoughRepository (existing) and AudioSnippetManager (new); creates MediaPlayer locally
+    - component: ExportManager
+      relationship: Injects CoughRepository (for getAllEventsForExport) and AudioSnippetManager (for readClipBytes)
+    - component: SnippetRetentionManager
+      relationship: Injects AudioSnippetManager (for listAllClips + deleteClip) and CoughRepository (for updateSnippetPath)
+    - component: DashboardViewModel
+      relationship: Sends ACTION_CAPTURE_MISSED_COUGH intent to MonitoringForegroundService via ContextCompat.startForegroundService()
+
+  integration_points:
+    - MonitoringForegroundService.onStartCommand() — ring buffer allocation and ACTION_CAPTURE_MISSED_COUGH dispatch
+    - DetectionCoordinator acceptance callback → ring buffer capture + AudioSnippetManager.writeClip()
+    - CoughRepository.insertEvent() — optional featuresJson parameter added (default null, backward-compatible)
+    - DataModule.provideDatabase() — MIGRATION_2_3 added to addMigrations() list
+    - CoughCounterApp.onCreate() — SnippetRetentionManager.prune() launched in applicationScope
+    - AppNavigation — new composable route for ExportScreen
+    - AndroidManifest.xml — FileProvider declaration for com.coughcounter.fileprovider
+
+contracts:
+  - from_task: task-db-entity
+    to_task: task-db-migration
+    interface: |
+      EventLabel enum name (stored as TEXT), CoughEvent column names
+      (label TEXT NOT NULL DEFAULT 'UNREVIEWED', snippet_path TEXT, features_json TEXT),
+      CoughEventDao method signatures for the three new queries.
+    format: Kotlin source — entity class + DAO interface compiled together before migration is authored
+
+  - from_task: task-db-entity
+    to_task: task-repo-api
+    interface: |
+      CoughEventDao.updateLabel(id: String, label: String, nowMs: Long): Int
+      CoughEventDao.updateSnippetPath(id: String, path: String?, nowMs: Long): Int
+      CoughEventDao.getEventsForExport(): List<CoughEvent>
+    format: Kotlin Room DAO interface methods; Room generates SQL from @Query annotations
+
+  - from_task: task-snippet-storage
+    to_task: task-ring-buffer-service
+    interface: "AudioSnippetManager.writeClip(eventId: String, samples: ShortArray): String"
+    format: Kotlin suspend function; returns the absolute file path written
+
+  - from_task: task-repo-api
+    to_task: task-ring-buffer-service
+    interface: |
+      CoughRepository.updateSnippetPath(eventId: String, path: String?): Result<Unit>
+      CoughRepository.insertEvent(..., featuresJson: String? = null): Result<CoughEvent>
+    format: Kotlin suspend functions on CoughRepository interface
+
+  - from_task: task-repo-api
+    to_task: task-history-vm-scaffold
+    interface: "CoughRepository.updateLabel(eventId: String, label: EventLabel): Result<Unit>"
+    format: Kotlin suspend function on CoughRepository interface
+
+  - from_task: task-ring-buffer-service
+    to_task: task-dashboard-fn
+    interface: "MonitoringForegroundService.ACTION_CAPTURE_MISSED_COUGH (String constant)"
+    format: Kotlin companion object constant; used as intent action in DashboardViewModel
+
+  - from_task: task-history-vm-scaffold
+    to_task: task-history-screen-ui
+    interface: |
+      HistoryViewModel.labelEvent(eventId: String, label: EventLabel)
+      HistoryViewModel.playSnippet(event: CoughEvent)
+      HistoryViewModel.pauseSnippet()
+      HistoryViewModel.snippetPlaybackState: StateFlow<SnippetPlaybackState>
+    format: Kotlin StateFlow + functions exposed on @HiltViewModel
+
+  - from_task: task-repo-api
+    to_task: task-export-manager
+    interface: "CoughRepository.getAllEventsForExport(): List<CoughEvent>"
+    format: Kotlin suspend function returning full CoughEvent list including label, snippetPath, featuresJson
+
+  - from_task: task-snippet-storage
+    to_task: task-export-manager
+    interface: |
+      AudioSnippetManager.readClipBytes(path: String): ByteArray?  // null = file absent (graceful skip)
+    format: Kotlin suspend function
+
+  - from_task: task-export-manager
+    to_task: task-export-ui
+    interface: |
+      ExportManager.buildExportZip(): Uri    // content:// FileProvider URI
+      ExportManager.deleteExportCache()
+    format: Kotlin suspend functions; UI launches ACTION_SEND intent with the Uri
+
+tasks:
+  # ─────────────── WAVE 1 — Data Foundation (2 parallel tasks) ───────────────
+
+  - id: task-db-entity
+    title: Extend CoughEvent entity and CoughEventDao for the review system
+    description: |
+      1. Create com.coughcounter.data.model.EventLabel.kt:
+           enum class EventLabel { UNREVIEWED, TRUE_POSITIVE, FALSE_POSITIVE }
+         Stored as TEXT by Room's default enum mapping (no custom TypeConverter needed).
+
+      2. In CoughEvent.kt add three new fields after the existing `updatedAtEpochMs` field:
+           @ColumnInfo(name = "label", defaultValue = "UNREVIEWED")
+           val label: EventLabel = EventLabel.UNREVIEWED,
+           @ColumnInfo(name = "snippet_path")
+           val snippetPath: String? = null,
+           @ColumnInfo(name = "features_json")
+           val featuresJson: String? = null
+
+      3. In CoughEventDao.kt add four new queries (do not modify existing ones):
+           @Query("UPDATE cough_events SET label=:label, updated_at_epoch_ms=:nowMs WHERE id=:id AND is_deleted=0")
+           suspend fun updateLabel(id: String, label: String, nowMs: Long): Int
+
+           @Query("UPDATE cough_events SET snippet_path=:path, updated_at_epoch_ms=:nowMs WHERE id=:id AND is_deleted=0")
+           suspend fun updateSnippetPath(id: String, path: String?, nowMs: Long): Int
+
+           @Query("SELECT * FROM cough_events WHERE is_deleted=0 ORDER BY detected_at_epoch_ms ASC")
+           suspend fun getEventsForExport(): List<CoughEvent>
+
+      Do NOT change the database version here — that is task-db-migration's responsibility.
+    wave: 1
+    agent: gem-implementer
+    priority: high
+    status: pending
+    dependencies: []
+    conflicts_with: [task-db-migration]
+    context_files:
+      - path: app/src/main/java/com/coughcounter/data/model/CoughEvent.kt
+        description: Add label, snippetPath, featuresJson fields with correct @ColumnInfo annotations
+      - path: app/src/main/java/com/coughcounter/data/db/CoughEventDao.kt
+        description: Add updateLabel, updateSnippetPath, getEventsForExport query methods
+    estimated_effort: small
+    estimated_files: 3
+    estimated_lines: 90
+    focus_area: data/model + data/db
+    tech_stack:
+      - Room 2.6.x (via version catalog)
+      - Kotlin 2.0.21
+    test_coverage: |
+      Unit test EventLabel round-trip: insert a CoughEvent with label=TRUE_POSITIVE into an
+      in-memory Room database and read it back; assert label == EventLabel.TRUE_POSITIVE.
+    verification:
+      - EventLabel.kt exists in com.coughcounter.data.model with all three values
+      - CoughEvent compiles with default label=UNREVIEWED and null snippetPath/featuresJson
+      - All existing CoughEventDao queries compile without modification
+      - CoughEvent with only the original fields (pre-migration) compiles via default parameter values
+    acceptance_criteria:
+      - EventLabel.kt created at com.coughcounter.data.model.EventLabel
+      - CoughEvent gains label, snippetPath, featuresJson fields; all have sensible defaults
+      - CoughEventDao gains updateLabel, updateSnippetPath, getEventsForExport methods
+      - No existing DAO methods are removed or renamed
+    failure_modes:
+      - scenario: |
+          Room requires @ColumnInfo(defaultValue=) to match the SQL DEFAULT in the migration.
+          If the Kotlin default and the SQL DEFAULT diverge, the Room schema export hash
+          mismatches and the app crashes with a schema validation error at runtime.
+        likelihood: medium
+        impact: high
+        mitigation: |
+          After adding @ColumnInfo(defaultValue="UNREVIEWED") to the label field, run
+          ./gradlew :app:generateRoomSchemas and inspect the v3 JSON to confirm
+          "defaultValue": "UNREVIEWED" appears under the label column definition.
+    requires_review: false
+    review_depth: null
+    review_security_sensitive: false
+
+  - id: task-snippet-storage
+    title: Implement WavWriter and AudioSnippetManager for WAV clip I/O
+    description: |
+      Create com.coughcounter.data.audio.WavWriter (object):
+        fun encode(samples: ShortArray, sampleRateHz: Int = 16_000): ByteArray
+        Produces a valid 44-byte RIFF/WAVE header followed by the raw int16 PCM bytes.
+        Use ByteBuffer.order(ByteOrder.LITTLE_ENDIAN) for all header fields.
+        Header fields: ChunkID="RIFF", Format="WAVE", Subchunk1ID="fmt ", AudioFormat=1 (PCM),
+        NumChannels=1, SampleRate=16000, ByteRate=32000, BlockAlign=2, BitsPerSample=16.
+
+      Create com.coughcounter.data.audio.AudioSnippetManager (@Singleton, Hilt):
+        Manages files exclusively under context.filesDir/snippets/ (NOT external storage).
+        All suspend functions run on Dispatchers.IO.
+        - suspend fun writeClip(eventId: String, samples: ShortArray): String
+            Calls WavWriter.encode(samples), writes to {filesDir}/snippets/{eventId}.wav.
+            Creates the snippets/ directory if absent. Returns the absolute file path.
+        - suspend fun readClipBytes(path: String): ByteArray?
+            Returns null if the file does not exist; does not throw.
+        - suspend fun deleteClip(path: String)
+            No-op if the file is already absent.
+        - fun listAllClips(): List<SnippetMeta>
+            data class SnippetMeta(val path: String, val sizeBytes: Long, val lastModifiedMs: Long)
+            Returns all .wav files in the snippets/ directory, sorted oldest-first by lastModifiedMs.
+
+      Add @Provides fun provideAudioSnippetManager in DataModule (or a new AudioModule in data/di/)
+      with @ApplicationContext context injection.
+    wave: 1
+    agent: gem-implementer
+    priority: high
+    status: pending
+    dependencies: []
+    conflicts_with: []
+    context_files:
+      - path: app/src/main/java/com/coughcounter/data/di/DataModule.kt
+        description: Add @Provides for AudioSnippetManager (or create a sibling AudioModule)
+    estimated_effort: medium
+    estimated_files: 3
+    estimated_lines: 200
+    focus_area: data/audio (new package)
+    tech_stack:
+      - Kotlin coroutines (Dispatchers.IO)
+      - java.io.FileOutputStream / ByteBuffer
+      - Hilt @Singleton + @ApplicationContext
+    test_coverage: |
+      Unit test WavWriter.encode(): parse the returned ByteArray as a RIFF header
+      and assert ChunkID=="RIFF", Format=="WAVE", AudioFormat==1, NumChannels==1,
+      SampleRate==16000, BitsPerSample==16, and that re-reading the PCM payload
+      reproduces the original ShortArray values.
+      Unit test AudioSnippetManager.readClipBytes() returns null for a non-existent path.
+      Unit test deleteClip() is idempotent (second call does not throw).
+    verification:
+      - WavWriter produces a byte array parseable by Android MediaPlayer without error
+      - AudioSnippetManager.writeClip() creates a file under context.filesDir/snippets/
+      - No file is ever written to external storage (getExternalFilesDir, Environment.*)
+      - listAllClips() returns an empty list (not an exception) when snippets/ does not yet exist
+    acceptance_criteria:
+      - WavWriter.kt and AudioSnippetManager.kt exist in com.coughcounter.data.audio
+      - SnippetMeta data class is defined (same file as AudioSnippetManager or its own file)
+      - All file paths are under context.filesDir — never external or cache directories
+      - AudioSnippetManager injectable via Hilt with ApplicationContext
+      - Unit test for WavWriter header encoding passes
+    failure_modes:
+      - scenario: |
+          WAV header is written with big-endian byte order, causing Android MediaPlayer
+          to reject the file as malformed (MediaPlayer expects RIFF little-endian).
+        likelihood: medium
+        impact: medium
+        mitigation: |
+          Enforce ByteBuffer.order(ByteOrder.LITTLE_ENDIAN) before writing every header
+          field. Validate output in the unit test by parsing the first 4 bytes as ASCII
+          and confirming they equal "RIFF".
+    requires_review: false
+    review_depth: null
+    review_security_sensitive: false
+
+  # ─────────────── WAVE 2 — Schema Migration + Repository API (2 parallel tasks) ───────────────
+
+  - id: task-db-migration
+    title: Write MIGRATION_2_3 and bump CoughCounterDatabase version to 3
+    description: |
+      In CoughCounterDatabase.kt:
+        1. Increment the @Database version from 2 to 3.
+        2. Add MIGRATION_2_3 companion object:
+             val MIGRATION_2_3 = object : Migration(2, 3) {
+               override fun migrate(database: SupportSQLiteDatabase) {
+                 database.execSQL("ALTER TABLE cough_events ADD COLUMN label TEXT NOT NULL DEFAULT 'UNREVIEWED'")
+                 database.execSQL("ALTER TABLE cough_events ADD COLUMN snippet_path TEXT")
+                 database.execSQL("ALTER TABLE cough_events ADD COLUMN features_json TEXT")
+               }
+             }
+           Do NOT recreate the table — ALTER TABLE is sufficient for column additions.
+
+      In DataModule.kt: add MIGRATION_2_3 to the .addMigrations() chain alongside MIGRATION_1_2.
+      Do NOT use fallbackToDestructiveMigration() anywhere in the builder.
+
+      Write a MigrationTestHelper instrumented test (or add to the existing migration test class
+      if one exists) verifying:
+        - Path 2→3: existing cough_events rows survive with label='UNREVIEWED', snippet_path NULL
+        - Path 1→2→3: full chain from v1 to v3 succeeds
+    wave: 2
+    agent: gem-implementer
+    priority: high
+    status: pending
+    dependencies: [task-db-entity]
+    conflicts_with: [task-db-entity]
+    context_files:
+      - path: app/src/main/java/com/coughcounter/data/db/CoughCounterDatabase.kt
+        description: Bump version to 3 and add MIGRATION_2_3 companion val
+      - path: app/src/main/java/com/coughcounter/data/di/DataModule.kt
+        description: Add MIGRATION_2_3 to the .addMigrations() call
+    estimated_effort: small
+    estimated_files: 2
+    estimated_lines: 55
+    focus_area: data/db + data/di
+    tech_stack:
+      - Room Migration API
+      - SQLite ALTER TABLE (column additions only — no DROP or RECREATE)
+    test_coverage: |
+      MigrationTestHelper instrumented test for path 2→3 and path 1→2→3 using the exported
+      schema JSON from app/schemas/. Assert existing rows are readable post-migration.
+    verification:
+      - CoughCounterDatabase.version == 3 in the @Database annotation
+      - MIGRATION_2_3 is registered in both the @Database annotation and DataModule.addMigrations()
+      - ./gradlew generateRoomSchemas emits a v3 JSON under app/schemas/ with the three new columns
+      - MigrationTestHelper test passes for paths 2→3 and 1→2→3
+    acceptance_criteria:
+      - MIGRATION_2_3 adds label, snippet_path, features_json via ALTER TABLE (no table drop/recreate)
+      - fallbackToDestructiveMigration() is absent from the database builder
+      - DataModule registers both MIGRATION_1_2 and MIGRATION_2_3
+      - Existing cough_events data is preserved across the 2→3 upgrade
+    failure_modes:
+      - scenario: |
+          Room schema export hash for v3 does not match MIGRATION_2_3 SQL (e.g., the
+          @ColumnInfo defaultValue annotation produces a different SQL DEFAULT than the
+          literal string in the migration), causing an IllegalStateException at runtime.
+        likelihood: medium
+        impact: critical
+        mitigation: |
+          After writing the migration, run ./gradlew :app:generateRoomSchemas and diff the
+          generated v3 JSON against the v2 JSON. Confirm the three new columns appear with
+          exactly the types and defaults specified in MIGRATION_2_3.
+    requires_review: false
+    review_depth: null
+    review_security_sensitive: false
+
+  - id: task-repo-api
+    title: Extend CoughRepository with label, snippet, and export APIs
+    description: |
+      In CoughRepository.kt interface add:
+        suspend fun updateLabel(eventId: String, label: EventLabel): Result<Unit>
+        suspend fun updateSnippetPath(eventId: String, path: String?): Result<Unit>
+        suspend fun getAllEventsForExport(): List<CoughEvent>
+
+      In CoughRepositoryImpl.kt implement all three:
+        updateLabel: call coughEventDao.updateLabel(eventId, label.name, nowMs) inside
+          transactionRunner + safeDbOp. Count-neutral — does not touch daily_counts.
+        updateSnippetPath: call coughEventDao.updateSnippetPath(eventId, path, nowMs) inside
+          transactionRunner + safeDbOp. Count-neutral.
+        getAllEventsForExport: call coughEventDao.getEventsForExport() inside safeDbOp
+          (no transaction needed for a read).
+
+      Also extend insertEvent() signature with an optional featuresJson: String? = null parameter
+      at the end of the parameter list. Pass it through to the CoughEvent constructor.
+      All existing callers that omit featuresJson continue to compile without modification.
+    wave: 2
+    agent: gem-implementer
+    priority: high
+    status: pending
+    dependencies: [task-db-entity]
+    conflicts_with: []
+    context_files:
+      - path: app/src/main/java/com/coughcounter/data/repository/CoughRepository.kt
+        description: Add updateLabel, updateSnippetPath, getAllEventsForExport signatures
+      - path: app/src/main/java/com/coughcounter/data/repository/CoughRepositoryImpl.kt
+        description: Implement the three new methods; add featuresJson param to insertEvent
+    estimated_effort: small
+    estimated_files: 2
+    estimated_lines: 100
+    focus_area: data/repository
+    tech_stack:
+      - Room DAO (existing)
+      - Kotlin coroutines / Result (existing patterns)
+    test_coverage: |
+      Unit test updateLabel() transitions UNREVIEWED → TRUE_POSITIVE and that
+      safeDbOp wraps a DAO exception into CoughCounterError.StorageWriteFailed.
+      Unit test insertEvent() with featuresJson=null succeeds (backward-compat check).
+    verification:
+      - updateLabel() and updateSnippetPath() are count-neutral (daily_counts untouched)
+      - getAllEventsForExport() returns empty list (not null) when no events exist
+      - insertEvent() with featuresJson omitted compiles without changes to existing callers
+      - All three new methods use safeDbOp + transactionRunner per existing conventions
+    acceptance_criteria:
+      - CoughRepository interface declares all three new methods
+      - CoughRepositoryImpl implements them; insertEvent has optional featuresJson param
+      - No existing CoughRepository call sites are broken (confirmed by clean compile)
+    failure_modes:
+      - scenario: |
+          Adding featuresJson as the last positional parameter in insertEvent() breaks
+          existing named-argument call sites if any use positional ordering past the
+          previously last parameter.
+        likelihood: low
+        impact: medium
+        mitigation: |
+          Place featuresJson last with a default of null. Run ./gradlew compileDebugKotlin
+          immediately after and fix any compile errors before proceeding.
+    requires_review: false
+    review_depth: null
+    review_security_sensitive: false
+
+  # ─────────── WAVE 3 — Service + ViewModel Scaffolding (2 parallel tasks) ───────────
+
+  - id: task-ring-buffer-service
+    title: Add PCM ring buffer, snippet capture, chime, and missed-cough intent to MonitoringForegroundService
+    description: |
+      1. Create com.coughcounter.monitoring.PcmRingBuffer:
+           class PcmRingBuffer(val capacityFrames: Int = 30 * 16_000) {
+             fun write(buf: ShortArray, offset: Int, length: Int)
+             fun readLast(nFrames: Int): ShortArray
+           }
+         Use a ShortArray of size capacityFrames with an atomic write-head index.
+         Synchronise write() and readLast() with @Synchronized (or a ReentrantLock) to be
+         safe across the audio thread and the coroutine capture thread.
+
+      2. In MonitoringForegroundService:
+         a. Inject AudioSnippetManager via @Inject lateinit var audioSnippetManager.
+         b. After AudioRecord.STATE_INITIALIZED, lazy-allocate ringBuffer = PcmRingBuffer().
+            Catch OutOfMemoryError; on OOM log a warning and set ringBuffer = null (no-clip mode).
+         c. In the audio read loop, after each AudioRecord.read(), call ringBuffer?.write().
+         d. In the detection acceptance callback, capture the last 64 000 frames:
+              scope.launch(Dispatchers.IO) {
+                val samples = ringBuffer?.readLast(64_000) ?: return@launch
+                val featuresJson = serializeFeatures(detectionEvent)  // simple JSON object
+                val path = audioSnippetManager.writeClip(event.id, samples)
+                repository.updateSnippetPath(event.id, path)
+              }
+            Use the existing SupervisorJob scope. Snippet capture is best-effort —
+            if the coroutine is cancelled the snippet_path remains null; the UI shows "No clip".
+         e. Pre-load chime: in onCreate() create a SoundPool (maxStreams=1, STREAM_NOTIFICATION).
+            Load res/raw/detection_chime.ogg. Set an OnLoadCompleteListener that sets isChimeLoaded=true.
+            In the detection callback, call soundPool.play() only if isChimeLoaded (best-effort).
+         f. Add ACTION_CAPTURE_MISSED_COUGH companion constant. In onStartCommand(), when the action
+            equals ACTION_CAPTURE_MISSED_COUGH, launch a coroutine (IO) that:
+              val samples = ringBuffer?.readLast(64_000) ?: return  // guard: no buffer, no op
+              val nowMs = System.currentTimeMillis()
+              val eventResult = repository.insertEvent(nowMs, CoughSource.MANUAL, null, null, EventType.COUGH, null)
+              eventResult.onSuccess { event ->
+                val path = audioSnippetManager.writeClip(event.id, samples)
+                repository.updateSnippetPath(event.id, path)
+              }
+         g. Add a short OGG chime audio file at app/src/main/res/raw/detection_chime.ogg
+            (generate a simple 100 ms sine-wave tone or use a royalty-free placeholder).
+    wave: 3
+    agent: gem-implementer
+    priority: high
+    status: pending
+    dependencies: [task-repo-api, task-snippet-storage]
+    conflicts_with: [task-dashboard-fn]
+    context_files:
+      - path: app/src/main/java/com/coughcounter/monitoring/MonitoringForegroundService.kt
+        description: Add ring buffer, snippet capture on detection, chime, missed-cough intent handler
+    estimated_effort: large
+    estimated_files: 2
+    estimated_lines: 280
+    focus_area: monitoring
+    tech_stack:
+      - Android AudioRecord (existing, 16 kHz / mono / int16)
+      - Android SoundPool (API 21+, STREAM_NOTIFICATION)
+      - Kotlin coroutines (Dispatchers.IO)
+      - Hilt field injection
+    test_coverage: |
+      Unit test PcmRingBuffer: write 480 000 samples then 16 000 more (wrap-around);
+      readLast(16 000) must return the newest 16 000 samples in chronological order.
+      Unit test missed-cough handler: mock ringBuffer + mock repo; assert insertEvent(MANUAL)
+      and updateSnippetPath() are called in sequence.
+    verification:
+      - PcmRingBuffer.readLast() returns frames in chronological order after ring wrap-around
+      - Snippet WAV file exists at filesDir/snippets/{eventId}.wav after a detection event
+      - Chime plays without blocking the detection callback (SoundPool.play() returns immediately)
+      - OOM on ring buffer allocation is caught; monitoring continues in no-clip mode
+      - ACTION_CAPTURE_MISSED_COUGH guard returns early (no crash) when ringBuffer == null
+    acceptance_criteria:
+      - PcmRingBuffer.kt exists in com.coughcounter.monitoring
+      - Ring buffer write is called on every AudioRecord.read() in the existing capture loop
+      - Snippet capture and chime are triggered in the detection acceptance callback
+      - ACTION_CAPTURE_MISSED_COUGH constant declared in MonitoringForegroundService.Companion
+      - detection_chime.ogg asset present in res/raw/
+    failure_modes:
+      - scenario: |
+          SoundPool.load() is async; SoundPool.play() called before the load completes
+          produces silence or a log warning with no crash, but the first few detections
+          after service start are silently unchimed.
+        likelihood: medium
+        impact: low
+        mitigation: |
+          Use OnLoadCompleteListener to set isChimeLoaded=true. Guard every play() call with
+          an isChimeLoaded check. The chime is intentionally best-effort — missing a chime on
+          the first detection is acceptable.
+      - scenario: |
+          Snippet capture coroutine writes to a file while the service is being destroyed
+          (START_STICKY kill), leaving a partially-written WAV that MediaPlayer rejects.
+        likelihood: low
+        impact: low
+        mitigation: |
+          Write clip to a temporary file ({eventId}.wav.tmp), then atomically rename to
+          {eventId}.wav on successful close. readClipBytes() returns null for *.tmp files.
+    requires_review: false
+    review_depth: null
+    review_security_sensitive: false
+
+  - id: task-history-vm-scaffold
+    title: Add snippet playback state machine and label action to HistoryViewModel
+    description: |
+      1. Create com.coughcounter.ui.history.SnippetPlaybackState:
+           sealed class SnippetPlaybackState {
+             object Idle : SnippetPlaybackState()
+             data class Playing(val eventId: String, val progressFraction: Float) : SnippetPlaybackState()
+             data class Paused(val eventId: String) : SnippetPlaybackState()
+             data class Error(val message: String) : SnippetPlaybackState()
+           }
+
+      2. In HistoryViewModel add:
+           @Inject constructor(..., private val audioSnippetManager: AudioSnippetManager)
+           private val _snippetPlaybackState = MutableStateFlow<SnippetPlaybackState>(Idle)
+           val snippetPlaybackState: StateFlow<SnippetPlaybackState> = _snippetPlaybackState.asStateFlow()
+           private var mediaPlayer: MediaPlayer? = null
+
+           fun labelEvent(eventId: String, label: EventLabel) {
+             viewModelScope.launch { repository.updateLabel(eventId, label) }
+           }
+
+           fun playSnippet(event: CoughEvent) {
+             val path = event.snippetPath
+             if (path == null) { _snippetPlaybackState.value = Error("Clip not available"); return }
+             viewModelScope.launch(Dispatchers.IO) {
+               val bytes = audioSnippetManager.readClipBytes(path)
+               if (bytes == null) { _snippetPlaybackState.value = Error("Clip file missing"); return@launch }
+               withContext(Dispatchers.Main) {
+                 mediaPlayer?.release()
+                 mediaPlayer = MediaPlayer().apply {
+                   // set data source from bytes via a temp file in cacheDir, or use MediaDataSource
+                   setOnPreparedListener { start(); _snippetPlaybackState.value = Playing(event.id, 0f) }
+                   setOnCompletionListener { _snippetPlaybackState.value = Idle }
+                   setOnErrorListener { _, _, _ -> _snippetPlaybackState.value = Error("Playback error"); true }
+                   prepareAsync()
+                 }
+               }
+             }
+           }
+
+           fun pauseSnippet() { mediaPlayer?.pause(); _snippetPlaybackState.update { s ->
+             if (s is Playing) Paused(s.eventId) else s } }
+
+           fun stopSnippet() { mediaPlayer?.release(); mediaPlayer = null; _snippetPlaybackState.value = Idle }
+
+           override fun onCleared() { super.onCleared(); mediaPlayer?.release(); mediaPlayer = null }
+
+      Use AudioSnippetManager.readClipBytes() + a ByteArrayMediaDataSource (custom
+      MediaDataSource subclass) to avoid writing a temp file to disk for playback.
+    wave: 3
+    agent: gem-implementer
+    priority: medium
+    status: pending
+    dependencies: [task-repo-api, task-snippet-storage]
+    conflicts_with: []
+    context_files:
+      - path: app/src/main/java/com/coughcounter/ui/history/HistoryViewModel.kt
+        description: Add AudioSnippetManager injection, labelEvent, playSnippet, pauseSnippet, stopSnippet
+    estimated_effort: medium
+    estimated_files: 2
+    estimated_lines: 180
+    focus_area: ui/history
+    tech_stack:
+      - Android MediaPlayer + MediaDataSource (API 23+)
+      - Kotlin StateFlow / viewModelScope
+      - Hilt @HiltViewModel
+    test_coverage: |
+      Unit test labelEvent() calls repository.updateLabel() with correct args.
+      Unit test playSnippet() emits Error state when event.snippetPath is null.
+      Unit test stopSnippet() transitions state to Idle and releases the MediaPlayer.
+    verification:
+      - snippetPlaybackState emits Error("Clip not available") when snippetPath is null
+      - MediaPlayer is released in onCleared() — no resource leak
+      - labelEvent() does not mutate the events list directly; changes flow via observeEventsForDate()
+      - pauseSnippet() transitions Playing → Paused without releasing the MediaPlayer
+    acceptance_criteria:
+      - SnippetPlaybackState.kt exists in com.coughcounter.ui.history
+      - HistoryViewModel injects AudioSnippetManager via @HiltViewModel constructor parameter
+      - playSnippet() transitions state to Playing via MediaPlayer.OnPreparedListener
+      - onCleared() releases the MediaPlayer instance
+    failure_modes:
+      - scenario: |
+          MediaPlayer.prepareAsync() completes before the setOnPreparedListener is registered
+          (race condition), causing start() never to be called and the state stuck at Idle.
+        likelihood: low
+        impact: low
+        mitigation: |
+          Register all listeners before calling prepareAsync(). Follow the Android
+          MediaPlayer state machine strictly: create → set source → set listeners → prepareAsync.
+    requires_review: false
+    review_depth: null
+    review_security_sensitive: false
+
+  # ─────────────── WAVE 4 — UI Screens (2 parallel tasks) ───────────────
+
+  - id: task-history-screen-ui
+    title: Add label chips and playback controls to HistoryScreen
+    description: |
+      Modify HistoryScreen.kt and EventItem composable:
+
+      1. Collect snippetPlaybackState from HistoryViewModel at the HistoryScreen level
+         (hoist collection — do NOT re-collect inside each LazyColumn item lambda).
+
+      2. Extend EventItem (or replace with a new ReviewableEventItem) to accept:
+           snippetPlaybackState: SnippetPlaybackState,
+           onLabelChange: (EventLabel) -> Unit,
+           onPlayPause: () -> Unit
+
+      3. Label row (below existing event chips):
+           Three AssistChips: "✓ TP", "✗ FP", "? Unreviewed"
+           Current label chip is visually highlighted (green for TP, red for FP, grey for UNREVIEWED).
+           onClick calls onLabelChange with the corresponding EventLabel.
+           testTags: "label_chip_tp_{event.id}", "label_chip_fp_{event.id}", "label_chip_unreviewed_{event.id}"
+           AssistChip clicks must use performTouchInput { click(Offset(x=20f, y=center.y)) }
+           per AGENTS.md testing guidance.
+
+      4. Playback row (below label row):
+           If event.snippetPath != null:
+             Play/Pause IconButton (testTag: "playback_play_{event.id}") and a
+             LinearProgressIndicator driven by snippetPlaybackState.progressFraction
+             (visible only when Playing(eventId == event.id)).
+           If event.snippetPath == null:
+             Small Text("No clip", style=bodySmall, color=onSurfaceVariant) (testTag: "no_clip_{event.id}").
+
+      5. Error snackbar: LaunchedEffect(snippetPlaybackState) — when state is Error, show
+         SnackbarHostState.showSnackbar(message).
+    wave: 4
+    agent: gem-implementer
+    priority: medium
+    status: pending
+    dependencies: [task-history-vm-scaffold]
+    conflicts_with: []
+    context_files:
+      - path: app/src/main/java/com/coughcounter/ui/history/HistoryScreen.kt
+        description: Add label chips, playback controls, and clip-unavailable indicator to EventItem
+    estimated_effort: medium
+    estimated_files: 1
+    estimated_lines: 210
+    focus_area: ui/history
+    tech_stack:
+      - Jetpack Compose Material3 (AssistChip, LinearProgressIndicator, Snackbar)
+      - Kotlin StateFlow / collectAsState
+    test_coverage: |
+      Compose UI test: assert three label chips are visible per event row.
+      Assert play button is visible when event.snippetPath != null and absent when null.
+      Assert the highlighted chip changes when a different label chip is clicked.
+    verification:
+      - Label chip for the current label is visually highlighted; clicking a different chip
+        calls viewModel.labelEvent() with the correct EventLabel
+      - Play button triggers viewModel.playSnippet(); clicking again calls viewModel.pauseSnippet()
+      - Events with null snippetPath show the "No clip" caption and no play button
+      - Playback error surfaces as a Snackbar, not a crash
+    acceptance_criteria:
+      - All three label chips visible and interactive per event row
+      - Playback controls (play/pause + progress bar) appear only for events with a snippet
+      - All new composable elements have testTag set per specification
+      - snippetPlaybackState collected at HistoryScreen level, not inside LazyColumn items
+    failure_modes:
+      - scenario: |
+          Collecting snippetPlaybackState inside the LazyColumn items{} lambda causes every
+          item to recompose on every playback progress update, degrading list scroll performance.
+        likelihood: medium
+        impact: low
+        mitigation: |
+          Collect state once at the HistoryScreen level and pass it as a parameter into
+          each ReviewableEventItem. Each item then derives its own isPlaying / isPaused state
+          by comparing eventId without subscribing to a new Flow.
+    requires_review: false
+    review_depth: null
+    review_security_sensitive: false
+
+  - id: task-dashboard-fn
+    title: Add "I Just Coughed" FN capture button to DashboardScreen
+    description: |
+      In DashboardScreen.kt:
+        Add an OutlinedButton "I Just Coughed" below the count cards row.
+        Visible and enabled ONLY when monitoringState is MonitoringState.Active.
+        testTag: "fn_capture_button"
+        onClick: viewModel.captureMissedCough()
+
+        Also add an "Export Data" TextButton / OutlinedButton at the bottom of the screen
+        that calls onNavigateToExport() (new navigation parameter on DashboardScreen).
+        testTag: "export_data_button"
+
+      In DashboardViewModel.kt:
+        Inject @ApplicationContext context via constructor.
+        Add fun captureMissedCough() {
+          val intent = Intent(context, MonitoringForegroundService::class.java).apply {
+            action = MonitoringForegroundService.ACTION_CAPTURE_MISSED_COUGH
+          }
+          ContextCompat.startForegroundService(context, intent)
+        }
+        Expose snackbarMessage: SharedFlow<String> emitting "Missed cough recorded" after
+        the intent is sent (optimistic feedback — the service handles the actual capture).
+
+      In AppNavigation.kt: add onNavigateToExport parameter to DashboardScreen composable
+      call (wired to the export route added in task-export-ui).
+    wave: 4
+    agent: gem-implementer
+    priority: medium
+    status: pending
+    dependencies: [task-ring-buffer-service, task-repo-api]
+    conflicts_with: [task-ring-buffer-service]
+    context_files:
+      - path: app/src/main/java/com/coughcounter/ui/dashboard/DashboardScreen.kt
+        description: Add "I Just Coughed" OutlinedButton and "Export Data" button (Active state only for FN)
+      - path: app/src/main/java/com/coughcounter/ui/dashboard/DashboardViewModel.kt
+        description: Add captureMissedCough() sending ACTION_CAPTURE_MISSED_COUGH intent
+    estimated_effort: small
+    estimated_files: 2
+    estimated_lines: 85
+    focus_area: ui/dashboard
+    tech_stack:
+      - Jetpack Compose Material3
+      - Android Intent / ContextCompat.startForegroundService()
+      - Hilt @HiltViewModel
+    test_coverage: |
+      Unit test captureMissedCough() sends an intent with action == ACTION_CAPTURE_MISSED_COUGH.
+      Compose UI test: "fn_capture_button" is visible when MonitoringState.Active and absent
+      when MonitoringState.Stopped.
+    verification:
+      - fn_capture_button is not rendered when monitoringState is Stopped or Blocked
+      - captureMissedCough() sends the intent via ContextCompat.startForegroundService()
+      - DashboardViewModel does not directly access PcmRingBuffer
+      - Missed-cough-recorded snackbar is shown after the intent is dispatched
+    acceptance_criteria:
+      - '"I Just Coughed" OutlinedButton has testTag fn_capture_button'
+      - Button rendered only in MonitoringState.Active
+      - Intent sent with ContextCompat.startForegroundService() (Android O+ safe)
+      - '"Export Data" button present with testTag export_data_button'
+    failure_modes:
+      - scenario: |
+          User taps the button during a START_STICKY restart window when the service is
+          briefly stopped; the intent arrives before the ring buffer is allocated and
+          ringBuffer is null, causing a NullPointerException inside the service.
+        likelihood: low
+        impact: low
+        mitigation: |
+          MonitoringForegroundService.onStartCommand() guards ACTION_CAPTURE_MISSED_COUGH
+          with a ringBuffer != null check; if null, logs a warning and returns START_STICKY
+          without crashing. (Covered by acceptance criterion in task-ring-buffer-service.)
+    requires_review: false
+    review_depth: null
+    review_security_sensitive: false
+
+  # ─────────────── WAVE 5 — Export + Retention (2 parallel tasks) ───────────────
+
+  - id: task-export-manager
+    title: Implement ExportManager to build labeled-data ZIP archive
+    description: |
+      Create com.coughcounter.data.export.ExportManager (@Singleton):
+
+      suspend fun deleteExportCache() — deletes any *.zip file in context.cacheDir whose
+        name starts with "cough_export_". Run this at the start of buildExportZip().
+
+      suspend fun buildExportZip(): Uri — runs on Dispatchers.IO:
+        1. Call deleteExportCache() to remove stale staging ZIP.
+        2. Call repository.getAllEventsForExport() to retrieve all non-deleted events.
+        3. Open ZipOutputStream on cacheDir/cough_export_{System.currentTimeMillis()}.zip.
+           Wrap in try-finally to guarantee close() even on exception.
+        4. Write labels.csv entry (UTF-8):
+             header: id,detected_at_ms,local_date,event_type,label,confidence,note
+             one row per event (all events, whether or not they have a clip)
+        5. Write features.json entry using streaming JsonWriter (kotlinx.serialization or
+           Gson JsonWriter) — do NOT build a single in-memory string:
+             [ {"id":"...","features_json":"..."}, ... ]  (skip events with null featuresJson)
+        6. For each event where snippetPath != null:
+             bytes = audioSnippetManager.readClipBytes(snippetPath)
+             if bytes != null: write ZipEntry("clips/{event.id}.wav") with the bytes
+             if bytes == null: skip silently (file deleted by retention)
+        7. Close ZipOutputStream, return FileProvider.getUriForFile(context,
+             "com.coughcounter.fileprovider", zipFile) with FLAG_GRANT_READ_URI_PERMISSION.
+
+      Add FileProvider declaration to AndroidManifest.xml if not already present:
+        <provider android:name="androidx.core.content.FileProvider"
+                  android:authorities="com.coughcounter.fileprovider"
+                  android:exported="false"
+                  android:grantUriPermissions="true">
+          <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                     android:resource="@xml/file_provider_paths"/>
+        </provider>
+      Create res/xml/file_provider_paths.xml with <cache-path name="export" path="."/>.
+
+      Add @Provides fun provideExportManager in DataModule.
+    wave: 5
+    agent: gem-implementer
+    priority: medium
+    status: pending
+    dependencies: [task-repo-api, task-snippet-storage]
+    conflicts_with: []
+    context_files:
+      - path: app/src/main/AndroidManifest.xml
+        description: Add FileProvider declaration (android:exported=false, grantUriPermissions=true)
+      - path: app/src/main/java/com/coughcounter/data/di/DataModule.kt
+        description: Add @Provides for ExportManager
+    estimated_effort: large
+    estimated_files: 3
+    estimated_lines: 300
+    focus_area: data/export (new package)
+    tech_stack:
+      - java.util.zip.ZipOutputStream
+      - androidx.core.content.FileProvider
+      - Gson JsonWriter or kotlinx.serialization streaming (whichever is already in dependencies)
+      - Kotlin coroutines (Dispatchers.IO)
+      - Hilt @Singleton
+    test_coverage: |
+      Unit test buildExportZip() with a fake repo returning 3 events (2 with valid clips, 1 without):
+        - ZIP contains labels.csv with exactly 3 rows + header
+        - ZIP contains clips/ with exactly 2 .wav entries
+        - ZIP contains features.json
+        - Event without clip is present in labels.csv but absent from clips/
+      Unit test deleteExportCache() removes exactly the matching *.zip files.
+    verification:
+      - ZIP is written to cacheDir, not filesDir/snippets (no pollution of snippet storage)
+      - labels.csv header matches specification exactly
+      - ZipOutputStream is closed in a finally block even if an exception occurs mid-write
+      - FileProvider URI is a content:// URI (not file://)
+    acceptance_criteria:
+      - ExportManager.kt exists in com.coughcounter.data.export
+      - buildExportZip() runs entirely on Dispatchers.IO
+      - FileProvider authority is exactly "com.coughcounter.fileprovider"
+      - ZIP contains labels.csv, features.json, and clips/ directory
+      - No INTERNET permission is used or added
+      - FileProvider declaration uses android:exported="false"
+    failure_modes:
+      - scenario: |
+          ZipOutputStream is left open when getAllEventsForExport() or readClipBytes()
+          throws an exception mid-write, leaking a partial ZIP and a file descriptor.
+        likelihood: medium
+        impact: low
+        mitigation: |
+          Wrap the entire ZipOutputStream lifecycle in try { ... } finally { zos.close() }.
+          Delete the partial ZIP file in the catch block before rethrowing.
+      - scenario: |
+          getAllEventsForExport() returns tens of thousands of events with large
+          featuresJson blobs; building features.json as a single in-memory string causes OOM.
+        likelihood: low
+        impact: high
+        mitigation: |
+          Use Gson JsonWriter or kotlinx.serialization's streaming encoder to write
+          features.json incrementally to the ZipOutputStream without buffering all entries
+          in memory simultaneously.
+    requires_review: true
+    review_depth: standard
+    review_security_sensitive: true
+
+  - id: task-retention
+    title: Implement SnippetRetentionManager to enforce the 7-day / 500-clip retention policy
+    description: |
+      Create com.coughcounter.data.audio.SnippetRetentionManager (@Singleton):
+
+      suspend fun prune(nowMs: Long = System.currentTimeMillis()) — runs on Dispatchers.IO:
+        1. val clips = audioSnippetManager.listAllClips()  // sorted oldest-first
+        2. Age-based pruning:
+             val cutoffMs = nowMs - 7L * 24 * 60 * 60 * 1000
+             val stale = clips.filter { it.lastModifiedMs < cutoffMs }
+             stale.forEach { meta ->
+               audioSnippetManager.deleteClip(meta.path)
+               val eventId = File(meta.path).nameWithoutExtension
+               repository.updateSnippetPath(eventId, null)
+             }
+             val remaining = clips - stale
+        3. Count-based pruning (after age pruning):
+             if (remaining.size > 500) {
+               val excess = remaining.take(remaining.size - 500)  // oldest first
+               excess.forEach { meta ->
+                 audioSnippetManager.deleteClip(meta.path)
+                 val eventId = File(meta.path).nameWithoutExtension
+                 repository.updateSnippetPath(eventId, null)
+               }
+             }
+        4. Log.d(TAG, "Pruned ${stale.size + excess.size} clips.")
+
+      Wire prune() in two places:
+        a. CoughCounterApp.onCreate(): inject SnippetRetentionManager; launch a coroutine
+           in applicationScope (use ProcessLifecycleOwner or a manually created scope with
+           SupervisorJob + Dispatchers.IO) to call retentionManager.prune().
+        b. MonitoringForegroundService.onStartCommand() ACTION_START path: launch a fire-and-forget
+           coroutine on the existing service scope calling retentionManager.prune().
+
+      Note: nowMs is injectable for test determinism.
+    wave: 6
+    agent: gem-implementer
+    priority: low
+    status: pending
+    dependencies: [task-snippet-storage, task-repo-api]
+    conflicts_with: []
+    context_files:
+      - path: app/src/main/java/com/coughcounter/CoughCounterApp.kt
+        description: Inject SnippetRetentionManager and call prune() in onCreate()
+      - path: app/src/main/java/com/coughcounter/monitoring/MonitoringForegroundService.kt
+        description: Call retentionManager.prune() in onStartCommand ACTION_START path
+    estimated_effort: medium
+    estimated_files: 3
+    estimated_lines: 160
+    focus_area: data/audio + app startup
+    tech_stack:
+      - Kotlin coroutines (Dispatchers.IO)
+      - Hilt @Singleton + @EntryPoint (for Application injection) or @AndroidEntryPoint on Application
+      - Android Log
+    test_coverage: |
+      Unit test prune(): fake AudioSnippetManager returning 12 clips — 3 older than 7 days,
+      9 recent. Assert deleteClip() called 3 times and updateSnippetPath(null) called 3 times.
+      Unit test count-based pruning: 502 clips all within 7 days; assert 2 oldest deleted.
+      Unit test: empty snippets directory produces no calls to deleteClip() and no exception.
+    verification:
+      - prune() deletes clips with lastModifiedMs < cutoff and calls updateSnippetPath(null) for each
+      - prune() deletes oldest excess clips when remaining count > 500 (after age pruning)
+      - prune() does not throw if listAllClips() returns an empty list
+      - eventId extraction from filename is the exact inverse of AudioSnippetManager.writeClip naming
+    acceptance_criteria:
+      - SnippetRetentionManager.kt exists in com.coughcounter.data.audio
+      - Retention applies age limit first, then count limit — in that order
+      - prune() is triggered at CoughCounterApp.onCreate() and at MonitoringForegroundService start
+      - nowMs parameter defaults to System.currentTimeMillis() but is injectable for test determinism
+    failure_modes:
+      - scenario: |
+          File.nameWithoutExtension for an eventId that no longer has a DB row causes
+          repository.updateSnippetPath() to return 0 rows updated (event was soft-deleted).
+          This is a no-op for the DB but the file is still correctly deleted.
+        likelihood: low
+        impact: low
+        mitigation: |
+          Log a DEBUG warning when updateSnippetPath() returns Result.success(Unit) but
+          the underlying DAO returns rowsUpdated == 0. Do not treat it as an error —
+          the file is removed and storage is reclaimed regardless.
+    requires_review: false
+    review_depth: null
+    review_security_sensitive: false
+
+  # ─────────────── WAVE 6 — Export UI + ShareSheet ───────────────
+
+  - id: task-export-ui
+    title: Build ExportScreen, ExportViewModel, and ShareSheet integration
+    description: |
+      Create com.coughcounter.ui.export.ExportState:
+        sealed class ExportState {
+          object Idle : ExportState()
+          object Building : ExportState()
+          data class Ready(val uri: Uri) : ExportState()
+          data class Error(val message: String) : ExportState()
+        }
+
+      Create com.coughcounter.ui.export.ExportViewModel (@HiltViewModel):
+        Injects ExportManager.
+        val exportState: StateFlow<ExportState> (initial: Idle)
+        fun triggerExport() {
+          if (exportState.value is Building) return  // guard against double-tap
+          viewModelScope.launch {
+            _exportState.value = Building
+            runCatching { exportManager.buildExportZip() }
+              .onSuccess { uri -> _exportState.value = Ready(uri) }
+              .onFailure { e -> _exportState.value = Error(e.message ?: "Export failed") }
+          }
+        }
+        fun resetState() { _exportState.value = Idle }
+
+      Create com.coughcounter.ui.export.ExportScreen:
+        Scaffold with TopAppBar "Export Data".
+        When Idle: Button("Export Labeled Data", testTag="start_export_button").
+        When Building: CircularProgressIndicator + Text("Building export…").
+        When Ready(uri): LaunchedEffect(uri) launches ACTION_SEND intent:
+          Intent(Intent.ACTION_SEND).apply {
+            type = "application/zip"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          }. Wrap in Intent.createChooser(). After launching, call viewModel.resetState().
+        When Error: Snackbar with message; Button("Retry") calls triggerExport().
+
+      Wire AppNavigation: add composable("export") { ExportScreen() }.
+      In DashboardScreen (already has testTag "export_data_button" from task-dashboard-fn):
+        the existing onNavigateToExport() lambda navigates to "export" route.
+    wave: 6
+    agent: gem-implementer
+    priority: medium
+    status: pending
+    dependencies: [task-export-manager]
+    conflicts_with: []
+    context_files:
+      - path: app/src/main/java/com/coughcounter/ui/navigation/AppNavigation.kt
+        description: Add composable("export") route for ExportScreen
+      - path: app/src/main/java/com/coughcounter/ui/dashboard/DashboardScreen.kt
+        description: Wire onNavigateToExport lambda to the export navigation route
+    estimated_effort: medium
+    estimated_files: 3
+    estimated_lines: 200
+    focus_area: ui/export (new package)
+    tech_stack:
+      - Jetpack Compose Material3 (Button, CircularProgressIndicator, Snackbar, TopAppBar)
+      - Android Intent (ACTION_SEND, application/zip)
+      - Hilt @HiltViewModel
+      - Kotlin StateFlow / viewModelScope
+    test_coverage: |
+      Compose UI test: CircularProgressIndicator visible when ExportState.Building.
+      Compose UI test: "start_export_button" triggers triggerExport().
+      Unit test: ExportViewModel.triggerExport() ignores second call while Building.
+    verification:
+      - ExportScreen navigable from DashboardScreen via "Export Data" button
+      - ShareSheet launched automatically when buildExportZip() succeeds
+      - Error state renders a Snackbar with retry option
+      - ACTION_SEND intent uses content:// URI (never file://)
+    acceptance_criteria:
+      - ExportViewModel and ExportScreen exist in com.coughcounter.ui.export
+      - ExportState sealed class has Idle, Building, Ready(uri), Error(message)
+      - ShareSheet intent uses FLAG_GRANT_READ_URI_PERMISSION and content:// URI
+      - AppNavigation.kt wires the export route
+    failure_modes:
+      - scenario: |
+          ShareSheet intent is launched with a file:// URI, causing FileUriExposedException
+          on Android 7+ (API 24+) and a hard crash.
+        likelihood: high
+        impact: high
+        mitigation: |
+          Always use FileProvider.getUriForFile() in ExportManager (enforced there, not here)
+          and add FLAG_GRANT_READ_URI_PERMISSION to every ACTION_SEND intent that uses
+          the export URI. Add a lint check or unit assertion that the URI scheme is "content".
+    requires_review: false
+    review_depth: null
+    review_security_sensitive: false

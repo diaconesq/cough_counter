@@ -19,7 +19,8 @@ espressoCore         = "3.7.0"
 [libraries]
 # Core
 androidx-core-ktx              = { group = "androidx.core",        name = "core-ktx",                       version.ref = "coreKtx" }
-androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle",   name = "lifecycle-runtime-ktx",          version.ref = "lifecycleRuntimeKtx" }
+androidx-lifecycle-runtime-ktx     = { group = "androidx.lifecycle",   name = "lifecycle-runtime-ktx",          version.ref = "lifecycleRuntimeKtx" }
+androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle",   name = "lifecycle-runtime-compose",      version.ref = "lifecycleRuntimeKtx" }
 
 # Compose
 androidx-compose-bom           = { group = "androidx.compose",     name = "compose-bom",                    version.ref = "composeBom" }

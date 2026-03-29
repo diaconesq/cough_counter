@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,10 +18,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -31,11 +36,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,7 +53,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coughcounter.data.model.CoughEvent
+import com.coughcounter.data.model.EventLabel
 import com.coughcounter.domain.EventType
 import com.coughcounter.ui.correction.CorrectionBottomSheet
 import kotlinx.coroutines.delay
@@ -68,9 +75,10 @@ fun HistoryScreen(
     viewModel: HistoryViewModel = hiltViewModel(),
     onNavigateBack: () -> Unit = {},
 ) {
-    val selectedDate by viewModel.selectedDate.collectAsState()
-    val events by viewModel.events.collectAsState()
-    val summary by viewModel.dailySummary.collectAsState()
+    val selectedDate by viewModel.selectedDate.collectAsStateWithLifecycle()
+    val events by viewModel.events.collectAsStateWithLifecycle()
+    val summary by viewModel.dailySummary.collectAsStateWithLifecycle()
+    val playbackState by viewModel.snippetPlaybackState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -147,11 +155,15 @@ fun HistoryScreen(
                     items(events, key = { it.id }) { event ->
                         SwipeToDeleteEventItem(
                             event = event,
+                            playbackState = playbackState,
                             onDelete = {
                                 deletedEvent = event
                                 viewModel.deleteEvent(event.id)
                             },
                             onClick = { selectedEvent = event },
+                            onLabelEvent = viewModel::labelEvent,
+                            onPlaySnippet = viewModel::playSnippet,
+                            onPauseSnippet = viewModel::pauseSnippet,
                         )
                         HorizontalDivider()
                     }
@@ -255,6 +267,10 @@ private fun SwipeToDeleteEventItem(
     event: CoughEvent,
     onDelete: () -> Unit,
     onClick: () -> Unit,
+    playbackState: SnippetPlaybackState = SnippetPlaybackState.Idle,
+    onLabelEvent: (String, EventLabel) -> Unit = { _, _ -> },
+    onPlaySnippet: (String, String) -> Unit = { _, _ -> },
+    onPauseSnippet: () -> Unit = {},
 ) {
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -293,7 +309,14 @@ private fun SwipeToDeleteEventItem(
             }
         },
     ) {
-        EventItem(event = event, onClick = onClick)
+        EventItem(
+            event = event,
+            onClick = onClick,
+            playbackState = playbackState,
+            onLabelEvent = onLabelEvent,
+            onPlaySnippet = onPlaySnippet,
+            onPauseSnippet = onPauseSnippet,
+        )
     }
 }
 
@@ -304,43 +327,196 @@ fun EventItem(
     event: CoughEvent,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    playbackState: SnippetPlaybackState = SnippetPlaybackState.Idle,
+    onLabelEvent: (String, EventLabel) -> Unit = { _, _ -> },
+    onPlaySnippet: (String, String) -> Unit = { _, _ -> },
+    onPauseSnippet: () -> Unit = {},
 ) {
     val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
     val time = Instant.ofEpochMilli(event.detectedAtEpochMs)
         .atZone(ZoneId.systemDefault())
         .format(timeFormatter)
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .testTag("event_item_${event.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = time,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.width(72.dp),
-        )
-        AssistChip(
-            onClick = {},
-            label = {
-                Text(
-                    text = if (event.eventType == EventType.COUGH) "COUGH" else "THROAT CLEAR",
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            },
-        )
-        if (!event.note.isNullOrBlank()) {
+        // ── Existing content row ───────────────────────────────────────────────
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text(
-                text = event.note,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+                text = time,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.width(72.dp),
             )
+            AssistChip(
+                onClick = {},
+                label = {
+                    Text(
+                        text = if (event.eventType == EventType.COUGH) "COUGH" else "THROAT CLEAR",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                },
+            )
+            if (!event.note.isNullOrBlank()) {
+                Text(
+                    text = event.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        // ── Label chips (only for non-deleted events) ──────────────────────────
+        if (!event.isDeleted) {
+            LabelChipsRow(
+                event = event,
+                onLabelEvent = onLabelEvent,
+            )
+        }
+
+        // ── Snippet playback controls (only when a snippet path exists) ────────
+        if (event.snippetPath != null) {
+            SnippetPlaybackRow(
+                event = event,
+                playbackState = playbackState,
+                onPlaySnippet = onPlaySnippet,
+                onPauseSnippet = onPauseSnippet,
+            )
+        }
+    }
+}
+
+// ── Label chips row ────────────────────────────────────────────────────────────
+
+private val TpSelectedContainerColor = Color(0xFF388E3C)   // green-700
+private val TpSelectedLabelColor     = Color(0xFFFFFFFF)
+private val FpSelectedContainerColor = Color(0xFFC62828)   // red-800
+private val FpSelectedLabelColor     = Color(0xFFFFFFFF)
+
+@Composable
+private fun LabelChipsRow(
+    event: CoughEvent,
+    onLabelEvent: (String, EventLabel) -> Unit,
+) {
+    if (event.label == EventLabel.FALSE_NEGATIVE) {
+        // Non-interactive FN badge
+        Row(
+            modifier = Modifier.padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AssistChip(
+                onClick = {},
+                label = {
+                    Text(
+                        text = "FN (manual)",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                },
+            )
+        }
+        return
+    }
+
+    Row(
+        modifier = Modifier.padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val isTP = event.label == EventLabel.TRUE_POSITIVE
+        FilterChip(
+            selected = isTP,
+            onClick = { onLabelEvent(event.id, EventLabel.TRUE_POSITIVE) },
+            label = { Text("✓ True", style = MaterialTheme.typography.labelSmall) },
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = TpSelectedContainerColor,
+                selectedLabelColor = TpSelectedLabelColor,
+            ),
+        )
+
+        val isFP = event.label == EventLabel.FALSE_POSITIVE
+        FilterChip(
+            selected = isFP,
+            onClick = { onLabelEvent(event.id, EventLabel.FALSE_POSITIVE) },
+            label = { Text("✗ False", style = MaterialTheme.typography.labelSmall) },
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = FpSelectedContainerColor,
+                selectedLabelColor = FpSelectedLabelColor,
+            ),
+        )
+    }
+}
+
+// ── Snippet playback row ───────────────────────────────────────────────────────
+
+@Composable
+private fun SnippetPlaybackRow(
+    event: CoughEvent,
+    playbackState: SnippetPlaybackState,
+    onPlaySnippet: (String, String) -> Unit,
+    onPauseSnippet: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        when {
+            playbackState is SnippetPlaybackState.Loading &&
+                playbackState.eventId == event.id -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+
+            playbackState is SnippetPlaybackState.Playing &&
+                playbackState.eventId == event.id -> {
+                TextButton(
+                    onClick = onPauseSnippet,
+                    modifier = Modifier.testTag("pause_snippet_${event.id}"),
+                ) {
+                    Text("⏸ Pause", style = MaterialTheme.typography.labelMedium)
+                }
+                val progress = if (playbackState.durationMs > 0L) {
+                    (playbackState.progressMs.toFloat() / playbackState.durationMs.toFloat())
+                        .coerceIn(0f, 1f)
+                } else 0f
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            playbackState is SnippetPlaybackState.Error &&
+                playbackState.eventId == event.id -> {
+                Text(
+                    text = playbackState.message,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("snippet_error_${event.id}"),
+                )
+            }
+
+            else -> {
+                // Idle, Paused (any event), Playing a different event
+                TextButton(
+                    onClick = { onPlaySnippet(event.id, event.snippetPath!!) },
+                    modifier = Modifier.testTag("play_snippet_${event.id}"),
+                ) {
+                    Text("▶ Play", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
     }
 }

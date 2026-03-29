@@ -46,7 +46,7 @@ abstract class DataModule {
                 CoughCounterDatabase::class.java,
                 "cough_counter.db",
             )
-                .addMigrations(CoughCounterDatabase.MIGRATION_1_2)
+                .addMigrations(CoughCounterDatabase.MIGRATION_1_2, CoughCounterDatabase.MIGRATION_2_3)
                 .build()
 
         @Provides

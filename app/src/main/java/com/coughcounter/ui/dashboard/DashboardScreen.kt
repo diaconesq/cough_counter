@@ -1,5 +1,7 @@
 package com.coughcounter.ui.dashboard
 
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
@@ -24,10 +27,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.coughcounter.monitoring.MonitoringForegroundService
 import com.coughcounter.monitoring.MonitoringState
 
 /**
@@ -43,15 +48,32 @@ fun DashboardScreen(
     viewModel: DashboardViewModel = hiltViewModel(),
     onNavigateToHistory: () -> Unit = {},
     onNavigateToBlockedDetail: () -> Unit = {},
+    onNavigateToFnCapture: () -> Unit = {},
 ) {
     val coughCount by viewModel.coughCount.collectAsState()
     val throatClearCount by viewModel.throatClearCount.collectAsState()
     val total by viewModel.total.collectAsState()
     val monitoringState by viewModel.monitoringState.collectAsState()
 
+    val context = LocalContext.current
+    val isMonitoringActive = monitoringState is MonitoringState.Active
+
     Scaffold(
         topBar = {
             TopAppBar(title = { Text("Cough Counter") })
+        },
+        floatingActionButton = {
+            if (isMonitoringActive) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        sendCaptureMissedCoughIntent(context)
+                        onNavigateToFnCapture()
+                    },
+                    modifier = Modifier.testTag("fab_i_just_coughed"),
+                ) {
+                    Text("I Just Coughed")
+                }
+            }
         },
     ) { padding ->
         Column(
@@ -206,5 +228,17 @@ private fun CountCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/**
+ * Sends [MonitoringForegroundService.ACTION_CAPTURE_MISSED_COUGH] to the foreground service,
+ * which will write the last 30 seconds of audio to a WAV file and emit the path via
+ * [com.coughcounter.monitoring.MissedCoughSignal].
+ */
+private fun sendCaptureMissedCoughIntent(context: Context) {
+    val intent = Intent(context, MonitoringForegroundService::class.java).apply {
+        action = MonitoringForegroundService.ACTION_CAPTURE_MISSED_COUGH
+    }
+    context.startService(intent)
 }
 

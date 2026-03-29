@@ -7,6 +7,7 @@ import com.coughcounter.data.db.DailyCountDao
 import com.coughcounter.data.model.CoughEvent
 import com.coughcounter.data.model.CoughSource
 import com.coughcounter.data.model.DailyCount
+import com.coughcounter.data.model.EventLabel
 import com.coughcounter.domain.EventType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -191,6 +192,22 @@ class CoughRepositoryImpl @Inject constructor(
 
     override fun observeAllDailyCounts(): Flow<List<DailyCount>> =
         dailyCountDao.observeAll()
+
+    // ── Detection-review / export APIs (Wave 2) ──────────────────────────────
+
+    override suspend fun updateEventLabel(eventId: String, label: EventLabel) {
+        coughEventDao.updateLabel(eventId, label)
+    }
+
+    override suspend fun updateEventSnippetPath(eventId: String, path: String) {
+        coughEventDao.updateSnippetPath(eventId, path)
+    }
+
+    override fun getEventsForExport(): Flow<List<CoughEvent>> =
+        coughEventDao.getEventsForExport()
+
+    override suspend fun getEventById(eventId: String): CoughEvent? =
+        coughEventDao.getById(eventId)
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 

@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.coughcounter.data.model.CoughEvent
+import com.coughcounter.data.model.EventLabel
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -71,4 +72,31 @@ interface CoughEventDao {
         "ORDER BY detected_at_epoch_ms ASC"
     )
     fun observeEventsForDate(localDate: String): Flow<List<CoughEvent>>
+
+    // ── Detection-review queries (schema v3) ──────────────────────────────────
+
+    /**
+     * Persists a [label] triage decision for the event identified by [id].
+     * Count-neutral: does not affect daily_counts.
+     */
+    @Query("UPDATE cough_events SET label = :label WHERE id = :id")
+    suspend fun updateLabel(id: String, label: EventLabel)
+
+    /**
+     * Records the app-private storage [path] of the WAV clip for the event identified by [id].
+     */
+    @Query("UPDATE cough_events SET snippet_path = :path WHERE id = :id")
+    suspend fun updateSnippetPath(id: String, path: String)
+
+    /**
+     * Live Flow of all non-deleted events that have been given a triage decision (i.e. not
+     * [EventLabel.UNREVIEWED]), ordered by detection timestamp ascending.
+     * Used to drive the ML-training export pipeline.
+     */
+    @Query(
+        "SELECT * FROM cough_events " +
+        "WHERE label != 'UNREVIEWED' AND is_deleted = 0 " +
+        "ORDER BY detected_at_epoch_ms ASC"
+    )
+    fun getEventsForExport(): Flow<List<CoughEvent>>
 }

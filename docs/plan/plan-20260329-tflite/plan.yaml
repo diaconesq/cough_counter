@@ -1,0 +1,590 @@
+plan_id: plan-20260329-tflite
+objective: |
+  Integrate a TensorFlow Lite classifier into the heuristic DSP detection pipeline so that:
+  a .tflite model can be dropped into assets/ and auto-loaded, TFLite runs in parallel with
+  the heuristic on the same feature vector, users can switch classifier mode (HEURISTIC /
+  TFLITE / HYBRID) in a Settings screen, a Dashboard debug overlay shows both scores in
+  real-time, and the app works normally (heuristic-only) when no model file is present.
+created_at: "2026-03-29T00:00:00Z"
+created_by: gem-planner
+status: pending_approval
+research_confidence: high
+
+plan_metrics:
+  wave_1_task_count: 2
+  total_dependencies: 10
+  risk_score: medium
+
+tldr: |
+  8-task, 4-wave plan. Wave 1 (parallel): TfliteDetector + ClassifierMode enum + TFLite Gradle
+  dep (T1); DataStore + SettingsRepository for mode persistence (T2). Wave 2 (parallel):
+  DetectionPipeline orchestrator wiring heuristic + TFLite under ClassifierMode (T3, depends T1+T2);
+  SettingsViewModel + SettingsScreen toggle UI (T4, depends T2). Wave 3 (parallel): wire
+  DetectionPipeline into MonitoringForegroundService replacing raw detectionFlow() (T5, depends T3);
+  DebugOverlay composable + DashboardViewModel scores feed (T6, depends T3). Wave 4: JVM unit +
+  integration tests (T7); security/architecture review (T8). No DB migration. HEURISTIC fallback
+  preserved when cough_classifier.tflite is absent from assets/.
+
+open_questions:
+  - "HYBRID score fusion strategy: AND (both must exceed 0.5) vs. weighted average. Plan uses AND; confirm before T3 implementation."
+  - "DebugOverlay placement: bottom of Dashboard Column vs. floating card. Plan uses bottom Column."
+  - "SettingsScreen entry point: TopAppBar icon vs. separate nav tab. Plan uses TopAppBar icon."
+
+pre_mortem:
+  overall_risk_level: medium
+  critical_failure_modes:
+    - scenario: |
+        TFLite Interpreter() constructor throws UnsupportedOperationException or
+        IllegalArgumentException on certain devices or API levels, crashing the service.
+      likelihood: low
+      impact: high
+      mitigation: |
+        Wrap Interpreter() in try/catch(Exception) in TfliteDetector.load(); set
+        isAvailable=false and log warning. Service falls back to HEURISTIC automatically.
+    - scenario: |
+        Feature vector shape mismatch between app (FloatArray[7]) and bundled model
+        (expects different input) causes runtime crash inside infer().
+      likelihood: medium
+      impact: high
+      mitigation: |
+        Assert interpreter.getInputTensor(0).shape() == [1,7] immediately after load().
+        If mismatch, set isAvailable=false and log the actual shape. Validate before release
+        with the known cough_classifier.tflite from training_data/model_output/.
+    - scenario: |
+        Hilt @Singleton DetectionPipeline injected into a foreground service fails at
+        runtime because the service outlives the ViewModel scope or vice versa.
+      likelihood: medium
+      impact: high
+      mitigation: |
+        Declare DetectionPipeline, TfliteDetector, SettingsRepository all @Singleton.
+        Follow existing pattern in MonitoringModule.kt. Verify with Hilt EntryPoint check.
+    - scenario: |
+        tensorflow-lite AAR pulls in native libs that conflict with existing packaging;
+        duplicate .so files cause a build error.
+      likelihood: low
+      impact: medium
+      mitigation: |
+        Add packagingOptions { pickFirst "lib/**/libtensorflowlite.so" } to build.gradle.kts
+        if duplicate file exception surfaces during assembleDebug.
+  assumptions:
+    - "DetectionEvent carries all 7 required features: snrDb, spectralFlux, bandEnergyRatio, zcr, durationMs (derivable from end-onset), onsetRiseTimeMs, eventType.ordinal."
+    - "TFLite model input tensor: float32[1,7]; output tensor: float32[1,2] (index 0 = cough score, index 1 = throat-clear score)."
+    - "plan-20260329-debug MIGRATION_2_3 is applied; this plan touches zero DB schema."
+    - "cough_classifier.tflite is NOT committed to git (listed in .gitignore under assets/)."
+    - "DataStore Preferences is not yet a project dependency — must be added in T2."
+
+implementation_specification:
+  code_structure: |
+    New files in detection/: TfliteDetector.kt, ClassifierMode.kt, DetectionPipeline.kt.
+    New files in ui/settings/: SettingsViewModel.kt, SettingsScreen.kt.
+    New file in ui/dashboard/: DebugOverlay.kt.
+    New file in data/: SettingsRepository.kt (DataStore wrapper).
+    Modified: app/build.gradle.kts, data/di/DataModule.kt, monitoring/di/MonitoringModule.kt,
+    monitoring/MonitoringForegroundService.kt, ui/dashboard/DashboardScreen.kt,
+    ui/dashboard/DashboardViewModel.kt, ui/navigation/AppNavigation.kt.
+  affected_areas:
+    - detection/ — TfliteDetector, ClassifierMode, DetectionPipeline (new)
+    - data/ — SettingsRepository (new); DataModule (modified)
+    - ui/settings/ — SettingsViewModel, SettingsScreen (new package, new files)
+    - ui/dashboard/ — DebugOverlay (new); DashboardScreen, DashboardViewModel (modified)
+    - monitoring/ — MonitoringForegroundService, MonitoringModule (modified)
+    - app/build.gradle.kts — TFLite + DataStore deps added
+    - ui/navigation/AppNavigation.kt — settings route added
+  component_details:
+    - component: ClassifierMode
+      responsibility: Enum defining which classifier drives accept/reject decisions.
+      interfaces:
+        - "enum class ClassifierMode { HEURISTIC, TFLITE, HYBRID }"
+    - component: TfliteDetector
+      responsibility: |
+        Load cough_classifier.tflite from assets on first use; run float32[1,7] inference;
+        return ClassifierResult; no-op safely when model absent.
+      interfaces:
+        - "fun load(context: Context): Boolean  // false if file absent or shape mismatch"
+        - "fun infer(features: FloatArray): ClassifierResult  // scores in [0,1]"
+        - "val isAvailable: Boolean"
+        - "data class ClassifierResult(val coughScore: Float, val throatClearScore: Float, val available: Boolean)"
+    - component: SettingsRepository
+      responsibility: Persist and expose ClassifierMode via DataStore Preferences.
+      interfaces:
+        - "val classifierMode: Flow<ClassifierMode>  // defaults to HEURISTIC"
+        - "suspend fun setClassifierMode(mode: ClassifierMode)"
+    - component: DetectionPipeline
+      responsibility: |
+        Consume raw DetectionEvents from DetectionCoordinator; optionally run TFLite;
+        apply ClassifierMode logic; emit ClassifiedEvent with both scores.
+      interfaces:
+        - "fun classifiedFlow(raw: Flow<DetectionEvent>): Flow<ClassifiedEvent>"
+        - "data class ClassifiedEvent(val event: DetectionEvent, val heuristicScore: Float, val tfliteScore: Float?, val accepted: Boolean, val modeUsed: ClassifierMode)"
+    - component: SettingsViewModel
+      responsibility: Expose ClassifierMode state; delegate mutations to SettingsRepository.
+      interfaces:
+        - "val classifierMode: StateFlow<ClassifierMode>"
+        - "fun setMode(mode: ClassifierMode)"
+    - component: SettingsScreen
+      responsibility: Segmented toggle for HEURISTIC / TFLITE / HYBRID; disables TFLite options when model absent.
+      interfaces:
+        - "@Composable fun SettingsScreen(viewModel: SettingsViewModel)"
+    - component: DebugOverlay
+      responsibility: |
+        Display heuristicScore + tfliteScore for the last classified event.
+        Compiled and shown only in BuildConfig.DEBUG builds.
+      interfaces:
+        - "@Composable fun DebugOverlay(scores: DebugScores?)"
+        - "data class DebugScores(val heuristicScore: Float, val tfliteScore: Float?, val mode: ClassifierMode)"
+  dependencies:
+    - component: DetectionPipeline
+      relationship: Injects TfliteDetector + SettingsRepository; wraps DetectionCoordinator output flow.
+    - component: MonitoringForegroundService
+      relationship: Injects DetectionPipeline; calls classifiedFlow() instead of coordinator.detectionFlow() directly.
+    - component: DashboardViewModel
+      relationship: Collects DebugScores from a SharedFlow<ClassifiedEvent> provided by DetectionPipeline or a thin event-bus singleton.
+    - component: SettingsViewModel
+      relationship: Injects SettingsRepository.
+  integration_points:
+    - "MonitoringForegroundService.startMonitoringPipeline() — replace coordinator.detectionFlow().collect{} with pipeline.classifiedFlow(coordinator.detectionFlow()).collect{}"
+    - "DashboardScreen content Column — add DebugOverlay(scores) at bottom inside if(BuildConfig.DEBUG)"
+    - "AppNavigation.kt NavHost — add composable(route='settings') { SettingsScreen() }"
+    - "MonitoringModule.kt — @Provides @Singleton for TfliteDetector, SettingsRepository, DetectionPipeline"
+    - "DataModule.kt — @Provides @Singleton for SettingsRepository DataStore instance"
+
+contracts:
+  - from_task: T1
+    to_task: T3
+    interface: "TfliteDetector (isAvailable, infer(FloatArray)): ClassifierResult; ClassifierMode enum"
+    format: Kotlin classes in com.coughcounter.detection, provided via Hilt @Singleton
+  - from_task: T2
+    to_task: T3
+    interface: "SettingsRepository.classifierMode: Flow<ClassifierMode>"
+    format: Kotlin class in com.coughcounter.data, provided via Hilt @Singleton
+  - from_task: T2
+    to_task: T4
+    interface: SettingsRepository injected into SettingsViewModel
+    format: Hilt @Singleton binding registered in DataModule
+  - from_task: T3
+    to_task: T5
+    interface: "DetectionPipeline.classifiedFlow(Flow<DetectionEvent>): Flow<ClassifiedEvent>"
+    format: Hilt @Singleton; ClassifiedEvent carries DetectionEvent + accepted flag
+  - from_task: T3
+    to_task: T6
+    interface: "SharedFlow<ClassifiedEvent> or dedicated DebugScoresFlow exposed by DetectionPipeline"
+    format: Collected by DashboardViewModel; emitted as StateFlow<DebugScores?>
+
+tasks:
+
+  - id: T1
+    title: TfliteDetector + ClassifierMode + TFLite Gradle dependency
+    description: |
+      1. In app/build.gradle.kts add:
+           implementation("org.tensorflow:tensorflow-lite:2.14.0")
+           implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
+         If duplicate .so error: add packagingOptions pickFirst for libtensorflowlite.so.
+      2. Create detection/ClassifierMode.kt — enum HEURISTIC, TFLITE, HYBRID.
+      3. Create detection/TfliteDetector.kt (@Singleton, @Inject constructor(context: Context)):
+         - load(): open assets/cough_classifier.tflite; if absent return false + isAvailable=false.
+           Create Interpreter; assert getInputTensor(0).shape() == intArrayOf(1,7); on mismatch
+           set isAvailable=false + log. Wrap all in try/catch(Exception).
+         - infer(features: FloatArray): build float32 input buffer [1,7]; run interpreter;
+           read output buffer [1,2]; return ClassifierResult(coughScore, throatClearScore, available=true).
+         - isAvailable: Boolean (false until load() succeeds).
+    wave: 1
+    agent: gem-implementer
+    priority: high
+    status: pending
+    dependencies: []
+    conflicts_with: [T2]
+    context_files:
+      - path: app/build.gradle.kts
+        description: Add TFLite deps; existing deps pattern to follow
+      - path: app/src/main/java/com/coughcounter/detection/DetectionEvent.kt
+        description: Field names for feature extraction reference
+      - path: app/src/main/java/com/coughcounter/monitoring/di/MonitoringModule.kt
+        description: Existing Hilt module pattern to follow for @Singleton binding
+    estimated_effort: medium
+    estimated_files: 3
+    estimated_lines: 130
+    focus_area: detection/
+    tech_stack:
+      - org.tensorflow:tensorflow-lite:2.14.0
+      - org.tensorflow:tensorflow-lite-support:0.4.4
+      - Kotlin + Hilt
+    test_coverage: null
+    verification:
+      - Project assembles (./gradlew assembleDebug) with TFLite deps present
+      - TfliteDetector.isAvailable == false when cough_classifier.tflite absent from assets/
+      - TfliteDetector.load() does not throw when model absent
+    acceptance_criteria:
+      - ClassifierMode enum has exactly HEURISTIC, TFLITE, HYBRID values
+      - TfliteDetector.infer() validates features.size == 7 before inference
+      - TfliteDetector gracefully sets isAvailable=false for any exception during load or infer
+      - Zero new Android permissions added to AndroidManifest.xml
+      - auditNetworkDeps Gradle task still passes (TFLite is on-device; no network egress)
+    failure_modes:
+      - scenario: TFLite AAR introduces duplicate native libs causing assembleDebug to fail
+        likelihood: low
+        impact: medium
+        mitigation: Add packagingOptions { pickFirst "lib/**/libtensorflowlite.so" } to android block
+
+  - id: T2
+    title: DataStore + SettingsRepository (ClassifierMode persistence)
+    description: |
+      1. Add to libs.versions.toml: datastore = "1.1.1" and alias
+         androidx-datastore-preferences = "androidx.datastore:datastore-preferences:1.1.1".
+         Add implementation(libs.androidx.datastore.preferences) to app/build.gradle.kts.
+      2. Create data/SettingsRepository.kt (@Singleton, @Inject constructor(dataStore: DataStore<Preferences>)):
+         - val classifierMode: Flow<ClassifierMode> — reads CLASSIFIER_MODE key (String),
+           maps to ClassifierMode enum, defaults to ClassifierMode.HEURISTIC if absent/unknown.
+         - suspend fun setClassifierMode(mode: ClassifierMode) — writes mode.name to key.
+         - Catch IOException from DataStore; on error emit HEURISTIC.
+      3. In data/di/DataModule.kt add @Provides @Singleton fun provideDataStore(
+         @ApplicationContext context: Context): DataStore<Preferences>.
+      4. Add @Binds or @Provides for SettingsRepository in DataModule.
+      SharedPreferences used by MonitoringForegroundService is untouched.
+    wave: 1
+    agent: gem-implementer
+    priority: high
+    status: pending
+    dependencies: []
+    conflicts_with: [T1]
+    context_files:
+      - path: app/build.gradle.kts
+        description: Add DataStore dep alongside existing deps
+      - path: app/src/main/java/com/coughcounter/data/di/DataModule.kt
+        description: Existing DataModule for Hilt Room bindings — follow same pattern
+    estimated_effort: small
+    estimated_files: 3
+    estimated_lines: 90
+    focus_area: data/
+    tech_stack:
+      - androidx.datastore:datastore-preferences:1.1.1
+      - Kotlin Coroutines/Flow
+      - Hilt
+    test_coverage: null
+    verification:
+      - SettingsRepository.classifierMode emits ClassifierMode.HEURISTIC with empty DataStore
+      - setClassifierMode(TFLITE) followed by classifierMode.first() returns TFLITE
+    acceptance_criteria:
+      - DataStore dep version in libs.versions.toml; not hardcoded in build.gradle.kts
+      - SettingsRepository provided as @Singleton via Hilt
+      - Defaults to HEURISTIC when key absent or value unrecognised
+      - Existing SharedPreferences usage in MonitoringForegroundService untouched
+    failure_modes:
+      - scenario: DataStore write fails on low storage (IOException)
+        likelihood: low
+        impact: low
+        mitigation: Catch IOException; log warning; return; in-memory StateFlow retains last good value
+
+  - id: T3
+    title: DetectionPipeline orchestrator (mode-aware heuristic + TFLite)
+    description: |
+      Create detection/DetectionPipeline.kt (@Singleton, @Inject constructor with TfliteDetector
+      + SettingsRepository + CoroutineScope):
+      1. Internal: val modeState = settingsRepository.classifierMode.stateIn(
+           scope, SharingStarted.Eagerly, ClassifierMode.HEURISTIC).
+      2. Internal SharedFlow<ClassifiedEvent> for debug score broadcasting (replay=1).
+      3. fun classifiedFlow(raw: Flow<DetectionEvent>): Flow<ClassifiedEvent> — maps each event:
+         - Build FloatArray(7): [snrDb, spectralFlux, bandEnergyRatio, zcr, durationMs,
+           onsetRiseTimeMs, eventType.ordinal]. durationMs = (event.endSec - event.onsetSec)*1000.
+         - val mode = modeState.value
+         - HEURISTIC: accepted=true, tfliteScore=null (skip inference entirely).
+         - TFLITE: if isAvailable → infer → accepted = (coughScore >= 0.5); else accepted=true
+           (fallback to heuristic behaviour when model absent).
+         - HYBRID: if isAvailable → infer → accepted = (event.confidence >= 0.5 && coughScore >= 0.5);
+           else accepted=true.
+         - Emit ClassifiedEvent; also emit to debug SharedFlow.
+      4. val debugScores: SharedFlow<ClassifiedEvent> (expose for DashboardViewModel in T6).
+      5. Register @Singleton binding in monitoring/di/MonitoringModule.kt.
+    wave: 2
+    agent: gem-implementer
+    priority: high
+    status: pending
+    dependencies: [T1, T2]
+    conflicts_with: []
+    context_files:
+      - path: app/src/main/java/com/coughcounter/detection/DetectionEvent.kt
+        description: Source of all 7 feature fields; check exact field names
+      - path: app/src/main/java/com/coughcounter/monitoring/di/MonitoringModule.kt
+        description: Add @Provides @Singleton DetectionPipeline binding here
+    estimated_effort: medium
+    estimated_files: 2
+    estimated_lines: 160
+    focus_area: detection/
+    tech_stack:
+      - Kotlin Coroutines/Flow
+      - Hilt
+    test_coverage: null
+    verification:
+      - HEURISTIC mode: every DetectionEvent produces ClassifiedEvent with accepted=true regardless of TFLite state
+      - TFLITE mode with isAvailable=false: ClassifiedEvent.accepted=true (fallback)
+      - TFLITE mode with isAvailable=true and coughScore=0.3: accepted=false
+      - HYBRID mode: accepted=false when tfliteScore < 0.5 even if heuristicScore >= 0.5
+      - modeState initialises to HEURISTIC before first DataStore emission
+    acceptance_criteria:
+      - Feature vector index order documented in code comment matching training_data convention
+      - HYBRID AND logic (not OR) — both classifiers must agree for accept=true
+      - TFLite fallback to accepted=true when isAvailable=false in TFLITE and HYBRID modes
+      - DetectionPipeline @Singleton in Hilt graph
+    failure_modes:
+      - scenario: TFLite infer() throws RuntimeException on a corrupt/incompatible model at runtime
+        likelihood: low
+        impact: medium
+        mitigation: |
+          Catch Exception in infer(); return ClassifierResult(available=false); pipeline treats
+          as HEURISTIC for that event and logs the error.
+      - scenario: modeState.value returns stale HEURISTIC before DataStore first emission
+        likelihood: medium
+        impact: low
+        mitigation: SharingStarted.Eagerly ensures subscription starts immediately at Singleton creation; first emission arrives before any detection event in normal usage.
+
+  - id: T4
+    title: SettingsViewModel + SettingsScreen (classifier toggle UI)
+    description: |
+      1. Create ui/settings/SettingsViewModel.kt (@HiltViewModel):
+         - Inject SettingsRepository (+ TfliteDetector for isAvailable flag).
+         - val classifierMode: StateFlow<ClassifierMode> from settingsRepository.classifierMode.stateIn.
+         - val modelAvailable: StateFlow<Boolean> from tfliteDetector.isAvailable (wrapped in flow).
+         - fun setMode(mode: ClassifierMode) = viewModelScope.launch { repo.setClassifierMode(mode) }.
+      2. Create ui/settings/SettingsScreen.kt (@Composable, hiltViewModel()):
+         - Three-option segmented/radio group: HEURISTIC, TFLITE, HYBRID.
+         - TFLITE and HYBRID rows show "(model not loaded)" suffix + disabled state when !modelAvailable.
+         - Selected mode highlighted; tap calls viewModel.setMode().
+      3. In AppNavigation.kt register route "settings" → SettingsScreen().
+      4. In DashboardScreen TopAppBar add IconButton(Settings icon) → navigating to "settings" route.
+    wave: 2
+    agent: gem-implementer
+    priority: medium
+    status: pending
+    dependencies: [T2]
+    conflicts_with: []
+    context_files:
+      - path: app/src/main/java/com/coughcounter/ui/navigation/AppNavigation.kt
+        description: Existing nav graph — add settings composable route
+      - path: app/src/main/java/com/coughcounter/ui/dashboard/DashboardScreen.kt
+        description: TopAppBar location for adding Settings icon button
+      - path: app/src/main/java/com/coughcounter/ui/history/HistoryViewModel.kt
+        description: Reference for HiltViewModel pattern in this project
+    estimated_effort: medium
+    estimated_files: 4
+    estimated_lines: 170
+    focus_area: ui/settings/
+    tech_stack:
+      - Jetpack Compose + Material3
+      - Hilt + HiltViewModel
+      - Kotlin Flow/StateFlow
+    test_coverage: null
+    verification:
+      - SettingsScreen renders three labelled options in debug build
+      - TFLITE and HYBRID show disabled/labelled state when TfliteDetector.isAvailable=false
+      - Selecting TFLITE persists across recomposition (survives ViewModel recreation)
+      - Settings icon visible in DashboardScreen TopAppBar
+    acceptance_criteria:
+      - SettingsScreen is a full nav destination (back-navigable from Dashboard)
+      - Mode change reflected immediately in classifierMode StateFlow
+      - No crash when navigating to settings before .tflite model is loaded
+      - Existing DashboardScreen test tags unchanged
+    failure_modes:
+      - scenario: NavHost missing "settings" route causes IllegalArgumentException on navigation
+        likelihood: low
+        impact: low
+        mitigation: Register composable("settings") in NavHost before wiring nav action in DashboardScreen
+
+  - id: T5
+    title: Wire DetectionPipeline into MonitoringForegroundService
+    description: |
+      In MonitoringForegroundService.kt:
+      1. Add @Inject lateinit var detectionPipeline: DetectionPipeline.
+      2. In startMonitoringPipeline(), replace:
+           coordinator.detectionFlow().collect { event -> ... }
+         with:
+           detectionPipeline.classifiedFlow(coordinator.detectionFlow()).collect { classified ->
+             if (classified.accepted) { /* existing insertEvent logic using classified.event */ }
+           }
+      3. Deduplication map (detectionIdToRepoId) uses classified.event.id — unchanged logic.
+      4. Soft-delete path (replacesId) uses classified.event.replacesId — unchanged.
+      5. Verify service still starts correctly when no .tflite present (isAvailable=false path).
+      6. Update MonitoringModule.kt if DetectionPipeline needs a CoroutineScope provided — reuse
+         existing serviceScope or provide @Singleton ApplicationScope.
+    wave: 3
+    agent: gem-implementer
+    priority: high
+    status: pending
+    dependencies: [T3]
+    conflicts_with: [T6]
+    context_files:
+      - path: app/src/main/java/com/coughcounter/monitoring/MonitoringForegroundService.kt
+        description: startMonitoringPipeline() — replace detectionFlow().collect; add @Inject
+      - path: app/src/main/java/com/coughcounter/monitoring/di/MonitoringModule.kt
+        description: May need ApplicationScope @Provides for DetectionPipeline coroutine scope
+    estimated_effort: medium
+    estimated_files: 2
+    estimated_lines: 60
+    focus_area: monitoring/
+    tech_stack:
+      - Kotlin Coroutines/Flow
+      - Hilt
+    test_coverage: null
+    verification:
+      - Service starts and persists cough events in HEURISTIC mode (existing regression test passes)
+      - Service starts correctly with no cough_classifier.tflite in assets/
+      - Events rejected by TFLITE/HYBRID mode are not inserted into Room
+    acceptance_criteria:
+      - CoughRepository.insertEvent() called only when ClassifiedEvent.accepted == true
+      - Deduplication and soft-delete logic (replacesId) preserved exactly
+      - No new Android permissions in AndroidManifest.xml
+      - android:exported="false" on MonitoringForegroundService unchanged
+    failure_modes:
+      - scenario: Hilt @Singleton DetectionPipeline injected into service loses its coroutine scope after service restart
+        likelihood: medium
+        impact: high
+        mitigation: |
+          Provide a stable @ApplicationScope CoroutineScope (SupervisorJob + Dispatchers.Default)
+          as @Singleton in a dedicated ScopeModule. DetectionPipeline holds this scope for stateIn.
+
+  - id: T6
+    title: DebugOverlay composable + DashboardScreen integration
+    description: |
+      1. Create ui/dashboard/DebugOverlay.kt:
+         - data class DebugScores(heuristicScore: Float, tfliteScore: Float?, mode: ClassifierMode)
+         - @Composable fun DebugOverlay(scores: DebugScores?) — Card showing:
+             "H: 0.82 | TF: 0.91 | HYBRID"  (tfliteScore shown as "N/A" if null)
+           Background: semi-transparent black. Text: small monospace. Padded.
+         - No debug-only annotation here — caller is responsible for BuildConfig.DEBUG guard.
+      2. Extend DashboardViewModel:
+         - @Inject detectionPipeline: DetectionPipeline (for debugScores SharedFlow).
+         - val debugScores: StateFlow<DebugScores?> = detectionPipeline.debugScores
+             .map { c -> DebugScores(c.heuristicScore, c.tfliteScore, c.modeUsed) }
+             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null).
+         - Reset to null when monitoringState transitions to Stopped.
+      3. In DashboardScreen content Column, after existing CountCards:
+           if (BuildConfig.DEBUG) {
+             val scores by viewModel.debugScores.collectAsStateWithLifecycle()
+             DebugOverlay(scores = scores)
+           }
+    wave: 3
+    agent: gem-implementer
+    priority: medium
+    status: pending
+    dependencies: [T3]
+    conflicts_with: [T5]
+    context_files:
+      - path: app/src/main/java/com/coughcounter/ui/dashboard/DashboardViewModel.kt
+        description: Add debugScores StateFlow; inject DetectionPipeline
+      - path: app/src/main/java/com/coughcounter/ui/dashboard/DashboardScreen.kt
+        description: Add DebugOverlay call guarded by BuildConfig.DEBUG
+    estimated_effort: medium
+    estimated_files: 3
+    estimated_lines: 120
+    focus_area: ui/dashboard/
+    tech_stack:
+      - Jetpack Compose + Material3
+      - Kotlin Flow/StateFlow
+    test_coverage: null
+    verification:
+      - DebugOverlay visible in debug build when at least one detection event has been emitted
+      - DebugOverlay not present in release build (BuildConfig.DEBUG=false; code guarded)
+      - debugScores == null when monitoring is stopped
+      - Existing DashboardScreen test tags unmodified (no regression)
+    acceptance_criteria:
+      - DebugOverlay displays heuristicScore, tfliteScore (or "N/A"), and active ClassifierMode
+      - Scores update within one event cycle of detection
+      - debug-only via BuildConfig.DEBUG; no dead code compiled into release
+      - DashboardViewModel injection of DetectionPipeline does not break existing state flows
+
+  - id: T7
+    title: Unit + integration tests for TFLite integration
+    description: |
+      Add JVM tests in app/src/test/.
+      TfliteDetectorTest.kt (unit, no device needed):
+        - test_isAvailable_false_when_no_model: construct TfliteDetector with fake Context whose
+          assets return null for cough_classifier.tflite; assert isAvailable=false after load().
+        - test_infer_shape_assertion: feed FloatArray(6) → assert infer returns ClassifierResult(available=false).
+        - test_infer_with_stub_interpreter: use a fake TfliteDetector subclass with overridden infer
+          returning known scores; assert coughScore in 0..1.
+      DetectionPipelineTest.kt (integration, coroutines-test + Turbine):
+        - test_heuristic_mode_passthrough: all events accepted=true regardless of mock TFLite score.
+        - test_tflite_mode_rejects_low_score: TFLITE mode, mock TfliteDetector returns coughScore=0.2;
+          assert ClassifiedEvent.accepted=false.
+        - test_hybrid_requires_both: HYBRID, heuristicConfidence=0.9, tfliteScore=0.3; assert rejected.
+        - test_tflite_unavailable_fallback: TFLITE mode, isAvailable=false; assert accepted=true.
+      Add to build.gradle.kts testImplementation if missing:
+        app.cash.turbine:turbine:1.1.0, kotlinx-coroutines-test.
+    wave: 4
+    agent: gem-implementer
+    priority: medium
+    status: pending
+    dependencies: [T1, T3]
+    conflicts_with: []
+    context_files:
+      - path: app/src/test/java/com/coughcounter/
+        description: Existing JVM test directory — follow conventions
+      - path: app/build.gradle.kts
+        description: Add turbine testImplementation if absent
+    estimated_effort: medium
+    estimated_files: 2
+    estimated_lines: 220
+    focus_area: detection/
+    tech_stack:
+      - JUnit4
+      - app.cash.turbine:turbine:1.1.0
+      - kotlinx-coroutines-test
+      - Kotlin fakes (no Mockito required)
+    test_coverage: "TfliteDetector: 80%; DetectionPipeline mode logic: 90%"
+    verification:
+      - ./gradlew test passes all 7 test cases on JVM
+      - No instrumented device required for any of these tests
+      - Test suite completes in under 15 s
+    acceptance_criteria:
+      - test_heuristic_mode_passthrough confirms HEURISTIC mode is unaffected by TFLite state
+      - test_hybrid_requires_both confirms AND (not OR) logic
+      - test_tflite_unavailable_fallback confirms graceful degradation
+      - All tests green before T8 review begins
+    failure_modes:
+      - scenario: Turbine Flow assertion times out due to coroutine dispatcher not advancing
+        likelihood: low
+        impact: low
+        mitigation: Use runTest {} with UnconfinedTestDispatcher; pass TestScope to DetectionPipeline
+
+  - id: T8
+    title: Security and architecture review
+    description: |
+      Review all new and modified files against AGENTS.md constraints and plan acceptance criteria:
+      1. AndroidManifest.xml — no INTERNET permission added; all services/receivers exported=false.
+      2. auditNetworkDeps — run ./gradlew auditNetworkDeps; confirm TFLite + DataStore do not
+         trigger banned library detection in the custom Gradle task.
+      3. Privacy — no raw audio written to disk in TfliteDetector; no model output logged at INFO
+         level in release (only DEBUG log level).
+      4. Hilt scoping — TfliteDetector, SettingsRepository, DetectionPipeline all @Singleton;
+         no @ServiceScoped leaks; no ViewModel scope holding service references.
+      5. HYBRID AND logic — verify DetectionPipeline.kt uses && not || for accept decision.
+      6. DebugOverlay release guard — confirm BuildConfig.DEBUG check present in DashboardScreen.kt.
+      7. Feature vector order — confirm comment in DetectionPipeline.kt matches AGENTS.md ML spec.
+      8. .gitignore — confirm cough_classifier.tflite is excluded from source control.
+    wave: 4
+    agent: gem-reviewer
+    priority: medium
+    status: pending
+    dependencies: [T5, T6, T7]
+    conflicts_with: []
+    context_files:
+      - path: app/src/main/AndroidManifest.xml
+        description: Verify no new permissions
+      - path: app/build.gradle.kts
+        description: Run auditNetworkDeps task; check for banned deps
+      - path: app/src/main/java/com/coughcounter/detection/TfliteDetector.kt
+        description: Privacy compliance — no audio retention
+    estimated_effort: small
+    estimated_files: 3
+    estimated_lines: 0
+    focus_area: null
+    requires_review: true
+    review_depth: standard
+    review_security_sensitive: true
+    verification:
+      - auditNetworkDeps passes without errors
+      - No INTERNET permission in manifest
+      - DebugOverlay behind BuildConfig.DEBUG in DashboardScreen
+      - HYBRID logic uses && in DetectionPipeline
+    acceptance_criteria:
+      - All 8 review checks explicitly confirmed green
+      - Any finding with impact >= medium blocks merge; filed as issue before sign-off
+      - .gitignore excludes assets/cough_classifier.tflite

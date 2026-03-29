@@ -4,6 +4,7 @@ import com.coughcounter.data.db.CoughEventDao
 import com.coughcounter.data.db.DailyCountDao
 import com.coughcounter.data.model.CoughEvent
 import com.coughcounter.data.model.CoughSource
+import com.coughcounter.data.model.EventLabel
 import com.coughcounter.data.model.DailyCount
 import com.coughcounter.data.repository.CoughCounterError
 import com.coughcounter.data.repository.CoughRepositoryImpl
@@ -273,6 +274,19 @@ class FakeCoughEventDao : CoughEventDao {
 
     override fun observeEventsForDate(localDate: String): Flow<List<CoughEvent>> =
         flowOf(events.filter { it.localDate == localDate && !it.isDeleted })
+
+    override suspend fun updateLabel(id: String, label: EventLabel) {
+        val idx = events.indexOfFirst { it.id == id }
+        if (idx >= 0) events[idx] = events[idx].copy(label = label)
+    }
+
+    override suspend fun updateSnippetPath(id: String, path: String) {
+        val idx = events.indexOfFirst { it.id == id }
+        if (idx >= 0) events[idx] = events[idx].copy(snippetPath = path)
+    }
+
+    override fun getEventsForExport(): Flow<List<CoughEvent>> =
+        flowOf(events.filter { it.label != EventLabel.UNREVIEWED && !it.isDeleted })
 }
 
 /**

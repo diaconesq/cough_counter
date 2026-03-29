@@ -6,6 +6,26 @@ import androidx.room.PrimaryKey
 import com.coughcounter.domain.EventType
 
 /**
+ * User's triage decision for a detected event.
+ *
+ * Stored as TEXT (enum name) in the `label` column with a default of 'UNREVIEWED'.
+ * Converted to/from String via [com.coughcounter.data.db.Converters].
+ */
+enum class EventLabel {
+    /** No review decision has been made yet (default). */
+    UNREVIEWED,
+
+    /** User confirmed the detection was a real cough/throat-clear. */
+    TRUE_POSITIVE,
+
+    /** User marked the detection as a spurious trigger. */
+    FALSE_POSITIVE,
+
+    /** User indicated a cough/throat-clear that the detector missed and was entered manually. */
+    FALSE_NEGATIVE,
+}
+
+/**
  * Represents a single detected or manually-entered cough event persisted in the local Room database.
  *
  * Correction invariant: a row is never physically deleted. Soft-deletion via [isDeleted] ensures
@@ -81,6 +101,31 @@ data class CoughEvent(
      */
     @ColumnInfo(name = "updated_at_epoch_ms")
     val updatedAtEpochMs: Long,
+
+    // ── Detection-review columns (schema v3) ─────────────────────────────────
+
+    /**
+     * User's triage decision for this event. Stored as TEXT (enum name).
+     * Defaults to [EventLabel.UNREVIEWED] on the Kotlin side; DB default is 'UNREVIEWED'.
+     */
+    @ColumnInfo(name = "label", defaultValue = "UNREVIEWED")
+    val label: EventLabel = EventLabel.UNREVIEWED,
+
+    /**
+     * Absolute path to the WAV clip (4 s, 16 kHz mono int16) saved in app-private storage.
+     * Null when no clip has been recorded or the clip has been deleted.
+     */
+    @ColumnInfo(name = "snippet_path")
+    val snippetPath: String? = null,
+
+    /**
+     * JSON blob containing the per-frame DSP features captured at detection time.
+     * Schema: `{ "spectral_flux": Float, "band_energy_ratio": Float, "zcr": Float,
+     *             "snr_db": Float, "duration_ms": Int }`.
+     * Null for legacy rows and manual entries.
+     */
+    @ColumnInfo(name = "features_json")
+    val featuresJson: String? = null,
 )
 
 /** Discriminates the origin of a [CoughEvent]. Stored as TEXT via Room's default enum mapping. */

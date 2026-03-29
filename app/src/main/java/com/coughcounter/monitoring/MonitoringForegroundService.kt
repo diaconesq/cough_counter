@@ -9,15 +9,20 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.coughcounter.data.audio.AudioSnippetManager
+import com.coughcounter.data.audio.WavWriter
 import com.coughcounter.data.model.CoughSource
 import com.coughcounter.data.repository.CoughRepository
 import com.coughcounter.detection.AudioCaptureEngine
+import com.coughcounter.detection.AudioSource
 import com.coughcounter.detection.DetectionCoordinator
 import com.coughcounter.domain.LatencyProbe
 import com.coughcounter.notification.MonitoringNotificationManager
@@ -31,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 import javax.inject.Inject
 
 /**
@@ -57,6 +63,9 @@ class MonitoringForegroundService : Service() {
         const val ACTION_AUTO_RESUME_BLOCKED =
             "com.coughcounter.monitoring.ACTION_AUTO_RESUME_BLOCKED"
 
+        /** Sent by the UI to capture the last 30 seconds of audio as a potential missed cough. */
+        const val ACTION_CAPTURE_MISSED_COUGH = "com.coughcounter.ACTION_CAPTURE_MISSED_COUGH"
+
         const val PREF_FILE = "monitoring_prefs"
         const val PREF_MONITORING_WAS_ACTIVE = "monitoring_was_active"
         const val PREF_BLOCKED_REASON = "blocked_reason"
@@ -77,6 +86,12 @@ class MonitoringForegroundService : Service() {
 
         // Audio format constants for mic availability check
         private const val SAMPLE_RATE = 16_000
+
+        /** Capacity of the PCM ring buffer: 30 seconds × 16 000 samples/s. */
+        private const val RING_BUFFER_CAPACITY_SAMPLES = 30 * 16_000   // 480 000
+
+        /** Samples to capture per auto-detected event: 4 seconds × 16 000 samples/s. */
+        private const val SNIPPET_CAPTURE_SAMPLES = 4 * 16_000          // 64 000
 
         /**
          * Returns `true` if [ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE] should be used
@@ -115,9 +130,23 @@ class MonitoringForegroundService : Service() {
     @Inject
     lateinit var recoveryEventEmitter: RecoveryEventEmitter
 
+    @Inject
+    lateinit var audioSnippetManager: AudioSnippetManager
+
+    @Inject
+    lateinit var missedCoughSignal: MissedCoughSignal
+
     // Detection pipeline components — created fresh each service start
     private var audioCaptureEngine: AudioCaptureEngine? = null
     private var detectionCoordinator: DetectionCoordinator? = null
+
+    /**
+     * 30-second PCM ring buffer. Allocated lazily in [startMonitoringPipeline] after
+     * AudioRecord is confirmed to initialise successfully. Set to `null` if allocation fails
+     * with [OutOfMemoryError] (no-clip mode — detection continues, snippets are skipped).
+     */
+    @Volatile
+    private var ringBuffer: PcmRingBuffer? = null
 
     // Service-scoped coroutine scope: SupervisorJob so child failures don't cancel siblings
     private val serviceJob = SupervisorJob()
@@ -159,6 +188,10 @@ class MonitoringForegroundService : Service() {
             }
             ACTION_AUTO_RESUME_BLOCKED -> {
                 handleAutoResumeBlocked()
+                return START_STICKY
+            }
+            ACTION_CAPTURE_MISSED_COUGH -> {
+                handleCaptureMissedCough()
                 return START_STICKY
             }
         }
@@ -274,7 +307,21 @@ class MonitoringForegroundService : Service() {
 
         val engine = AudioCaptureEngine()
         audioCaptureEngine = engine
-        val coordinator = DetectionCoordinator(engine)
+
+        // Lazy-allocate the 30-second PCM ring buffer now that AudioRecord is confirmed available.
+        // On OOM fall back to no-clip mode (detection continues; snippets are silently skipped).
+        ringBuffer = try {
+            PcmRingBuffer(RING_BUFFER_CAPACITY_SAMPLES)
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "PcmRingBuffer OOM — running in no-clip mode")
+            null
+        }
+
+        // Wrap the capture engine with a ring-buffer tap so writes happen on the audio IO thread.
+        val audioSource: AudioSource =
+            ringBuffer?.let { RingBufferTapAudioSource(engine, it) } ?: engine
+
+        val coordinator = DetectionCoordinator(audioSource)
         detectionCoordinator = coordinator
 
         // Record the start time so restart recovery can estimate the gap
@@ -334,6 +381,24 @@ class MonitoringForegroundService : Service() {
                                 dailyCountUpdatedAtEpochMs = persistedAtMs,
                             )
                         )
+
+                        // Fire-and-forget: capture 4-second PCM snippet from ring buffer
+                        val rb = ringBuffer
+                        if (rb != null) {
+                            serviceScope.launch(Dispatchers.IO) {
+                                val samples = rb.readLast(SNIPPET_CAPTURE_SAMPLES)
+                                val path = audioSnippetManager.writeClip(
+                                    eventId = coughEvent.detectedAtEpochMs,
+                                    samples = samples,
+                                )
+                                if (path != null) {
+                                    repository.updateEventSnippetPath(coughEvent.id, path)
+                                }
+                            }
+                        }
+
+                        // Audible chime on every accepted detection event
+                        playDetectionChime()
                     }
                     result.onFailure { e ->
                         Log.w(TAG, "insertEvent failed for detection ${event.id}: ${e.message}")
@@ -634,5 +699,60 @@ class MonitoringForegroundService : Service() {
         recoveryEventEmitter.tryEmit(
             RecoveryEvent(restartedAtMs = nowMs, estimatedGapMs = estimatedGapMs)
         )
+    }
+
+    // -----------------------------------------------------------------------
+    // Detection chime
+    // -----------------------------------------------------------------------
+
+    /**
+     * Plays a short 200 ms notification beep after each accepted detection event.
+     *
+     * Uses [ToneGenerator] on [AudioManager.STREAM_NOTIFICATION] — lighter than MediaPlayer.
+     * Silent when the device is in [AudioManager.RINGER_MODE_SILENT].
+     * The [ToneGenerator] is released 300 ms after the tone starts (on the service scope).
+     */
+    private fun playDetectionChime() {
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT) return
+            val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
+            toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 200)
+            serviceScope.launch {
+                delay(300L)
+                toneGen.release()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "playDetectionChime failed: ${e.message}")
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Missed-cough capture (ACTION_CAPTURE_MISSED_COUGH)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Handles [ACTION_CAPTURE_MISSED_COUGH]: reads the full 30-second ring buffer, writes it to
+     * `filesDir/snippets/missed_cough_pending.wav`, then signals the UI via [MissedCoughSignal].
+     *
+     * No-op (with debug log) when the ring buffer is null (OOM / pipeline not running).
+     */
+    private fun handleCaptureMissedCough() {
+        val rb = ringBuffer
+        if (rb == null) {
+            Log.d(TAG, "handleCaptureMissedCough: ring buffer unavailable — skipped")
+            return
+        }
+        serviceScope.launch(Dispatchers.IO) {
+            val samples = rb.readLast(RING_BUFFER_CAPACITY_SAMPLES)
+            val outFile = File(filesDir, "snippets/missed_cough_pending.wav")
+            outFile.parentFile?.mkdirs()
+            if (WavWriter.write(samples, outFile)) {
+                Log.d(TAG, "handleCaptureMissedCough: wrote ${samples.size} samples → ${outFile.absolutePath}")
+                missedCoughSignal.emit(outFile.absolutePath)
+            } else {
+                Log.w(TAG, "handleCaptureMissedCough: WavWriter failed")
+            }
+        }
     }
 }

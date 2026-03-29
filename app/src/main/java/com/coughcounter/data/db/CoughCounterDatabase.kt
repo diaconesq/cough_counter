@@ -17,13 +17,15 @@ import com.coughcounter.data.model.DailyCount
  *
  * Schema migrations: version 2 adds composite PK (local_date, event_type) to daily_counts and
  * adds event_type column to cough_events. [MIGRATION_1_2] handles the v1→v2 upgrade path.
+ * Version 3 adds label, snippet_path, and features_json columns for ML training-data review.
+ * [MIGRATION_2_3] handles the v2→v3 upgrade path.
  *
  * Instantiation is handled by the Hilt [com.coughcounter.data.di.DataModule]; callers should
  * always obtain DAO references via that module rather than constructing the database directly.
  */
 @Database(
     entities = [CoughEvent::class, DailyCount::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -78,6 +80,22 @@ abstract class CoughCounterDatabase : RoomDatabase() {
                 // 4. Replace old table.
                 database.execSQL("DROP TABLE `daily_counts`")
                 database.execSQL("ALTER TABLE `daily_counts_new` RENAME TO `daily_counts`")
+            }
+        }
+
+        /**
+         * Room migration from schema version 2 to 3.
+         *
+         * Changes applied:
+         * - `cough_events`: adds `label` TEXT NOT NULL DEFAULT 'UNREVIEWED' column.
+         * - `cough_events`: adds `snippet_path` TEXT (nullable) column.
+         * - `cough_events`: adds `features_json` TEXT (nullable) column.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cough_events ADD COLUMN label TEXT NOT NULL DEFAULT 'UNREVIEWED'")
+                db.execSQL("ALTER TABLE cough_events ADD COLUMN snippet_path TEXT")
+                db.execSQL("ALTER TABLE cough_events ADD COLUMN features_json TEXT")
             }
         }
     }

@@ -3,6 +3,7 @@ package com.coughcounter.data.repository
 import com.coughcounter.data.model.CoughEvent
 import com.coughcounter.data.model.CoughSource
 import com.coughcounter.data.model.DailyCount
+import com.coughcounter.data.model.EventLabel
 import com.coughcounter.domain.EventType
 import kotlinx.coroutines.flow.Flow
 
@@ -122,4 +123,29 @@ interface CoughRepository {
 
     /** Live stream of all daily aggregates, newest date first. */
     fun observeAllDailyCounts(): Flow<List<DailyCount>>
+
+    // ── Detection-review / export APIs (Wave 2) ───────────────────────────────
+
+    /**
+     * Records a triage [label] decision for the event identified by [eventId].
+     * Count-neutral: does not affect daily_counts.
+     */
+    suspend fun updateEventLabel(eventId: String, label: EventLabel)
+
+    /**
+     * Persists the app-private storage [path] of the WAV clip for the event identified by [eventId].
+     */
+    suspend fun updateEventSnippetPath(eventId: String, path: String)
+
+    /**
+     * Live Flow of all non-deleted events that have a triage decision (not UNREVIEWED),
+     * ordered by detection timestamp ascending. Drives the ML-training export pipeline.
+     */
+    fun getEventsForExport(): Flow<List<CoughEvent>>
+
+    /**
+     * Returns the [CoughEvent] with the given [eventId], or null if not found.
+     * Includes soft-deleted rows.
+     */
+    suspend fun getEventById(eventId: String): CoughEvent?
 }

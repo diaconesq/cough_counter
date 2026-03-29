@@ -63,6 +63,52 @@
 - **FGS type guard:** `FOREGROUND_SERVICE_TYPE_MICROPHONE` is API 30+ (`Build.VERSION_CODES.R`) — NOT API 29 (Q)
 - **Android 14+ FGS:** use `TYPE_NONE` (literal `0`) when `RECORD_AUDIO` is not yet granted; request permission from Activity before starting service
 
+## ML Training Data Workflow (READ THIS before any threshold tuning or model work)
+
+### Export ZIP contents (produced by the app)
+- `clips/` — WAV files, 16kHz mono int16, 4s each (2s pre + 2s post event), named `{event_id}.wav`
+- `labels.csv` — columns: `event_id, timestamp_ms, event_type (COUGH|THROAT_CLEAR), label (TRUE_POSITIVE|FALSE_POSITIVE|FALSE_NEGATIVE|UNREVIEWED), confidence, duration_ms, snr_db, spectral_flux, band_energy_ratio, zcr`
+- `features.json` — full per-frame DSP features for each event (for model training or threshold analysis)
+- `manifest.json` — app version, export timestamp, device, total counts by label
+
+### How to get the ZIP from the phone (wireless, no USB needed)
+```powershell
+# Device ID for the Pixel 8 Pro (wireless ADB — must be on same WiFi):
+$DEVICE = "adb-38261FDJG00DVD-V6pMOs._adb-tls-connect._tcp"
+$ADB = "C:\Users\crist\AppData\Local\Microsoft\WinGet\Packages\Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe\platform-tools\adb.exe"
+
+# Pull the export ZIP (user triggers export from app Settings screen):
+& $ADB -s $DEVICE pull /sdcard/Download/cough_export.zip D:\code\cough_counter\training_data\
+```
+- If device ID has changed (re-pair), run: `& $ADB devices` to find the new ID.
+- The app exports to Downloads; filename includes timestamp: `cough_export_YYYYMMDD_HHmmss.zip`
+
+### What to do with the ZIP (Copilot-assisted iteration)
+1. User shares "pull the zip" → Copilot runs `adb pull` above
+2. Copilot unzips to `D:\code\cough_counter\training_data\{timestamp}\`
+3. Copilot analyzes `labels.csv` + `features.json`:
+   - Identify FP cluster patterns (which features are elevated in false positives?)
+   - Identify FN patterns (what's different about soft throat clears that were missed?)
+   - Suggest updated `docs/detection/thresholds.yaml` values
+4. Copilot generates Python training script: `training_data/train_model.py`
+   - Trains a TFLite classifier (MobileNet-style or simple DNN) on labeled WAV clips
+   - Input: same DSP features as the heuristic pipeline (spectral flux, BER, ZCR, SNR, duration)
+   - Output: `training_data/model_output/cough_classifier.tflite` + `label_map.txt`
+5. User copies `.tflite` into `app/src/main/assets/` → Copilot wires it into the detection pipeline
+
+### How to deploy improved model back to the phone
+```powershell
+# After placing .tflite in app/src/main/assets/ and building:
+& $ADB -s $DEVICE install -r app\build\outputs\apk\debug\app-debug.apk
+```
+- Or use `.\gradlew installDebug` from repo root (re-installs without uninstalling — data preserved)
+
+### Target: soft throat clears
+- Primary FN problem: soft throat clears have low SNR, gradual onset (>150ms), low BER (<0.20)
+- Current heuristic is under-detecting them — threshold tuning alone may not be enough
+- TFLite model trained on labeled clips is the right long-term fix
+- Short-term: lower `throat_clear_profile.band_energy_ratio_500_2000hz_min` cautiously and monitor FP rate
+
 ## Validation Harness
 - Long recordings go in `test/samples/recordings/`
 - Ground-truth annotations: `test/samples/annotations/{filename}.csv` — columns: `timestamp_ms, event_type, notes`

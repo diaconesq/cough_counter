@@ -1,5 +1,5 @@
 # Sample Validation Report
-Generated: 2026-03-29T13:53:13.099911Z
+Generated: 2026-03-29T20:45:34.534277Z
 Config: tolerance_ms=500, min_precision=0.70, min_recall=0.70, score_window_ms=2000
 
 _No recordings processed._
