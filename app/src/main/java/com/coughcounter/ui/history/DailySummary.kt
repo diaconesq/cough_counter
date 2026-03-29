@@ -7,5 +7,6 @@ package com.coughcounter.ui.history
 data class DailySummary(
     val coughCount: Int,
     val throatClearCount: Int,
-    val total: Int = coughCount + throatClearCount,
-)
+) {
+    val total: Int get() = coughCount + throatClearCount
+}

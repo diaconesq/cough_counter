@@ -51,6 +51,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.coughcounter.data.model.CoughEvent
 import com.coughcounter.domain.EventType
 import com.coughcounter.ui.correction.CorrectionBottomSheet
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -76,17 +77,24 @@ fun HistoryScreen(
     var deletedEvent by remember { mutableStateOf<CoughEvent?>(null) }
     var selectedEvent by remember { mutableStateOf<CoughEvent?>(null) }
 
-    // Show "Event deleted" snackbar with Undo action
+    // Show "Event deleted" snackbar with Undo action (5-second undo window)
     LaunchedEffect(deletedEvent) {
         val event = deletedEvent ?: return@LaunchedEffect
+        var undoAvailable = true
+        val job = launch {
+            delay(5_000L)
+            undoAvailable = false
+        }
         val result = snackbarHostState.showSnackbar(
             message = "Event deleted",
             actionLabel = "Undo",
-            duration = SnackbarDuration.Short,
+            duration = SnackbarDuration.Long,
         )
-        if (result == SnackbarResult.ActionPerformed) {
+        if (result == SnackbarResult.ActionPerformed && undoAvailable) {
+            job.cancel()
             viewModel.undoDelete(event)
         }
+        job.cancel()
         deletedEvent = null
     }
 
