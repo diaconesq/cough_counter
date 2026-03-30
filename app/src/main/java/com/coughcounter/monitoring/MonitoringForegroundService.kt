@@ -96,6 +96,14 @@ class MonitoringForegroundService : Service() {
         /** Samples to capture per auto-detected event: 4 seconds × 8 000 samples/s. */
         private const val SNIPPET_CAPTURE_SAMPLES = 4 * 8_000           // 32 000
 
+        // Pre-event quiet check — suppress detections when background was noisy
+        private const val PRE_EVENT_CHECK_SAMPLES = 5 * SAMPLE_RATE    // read 5 s from ring buffer
+        private const val PRE_EVENT_BACKGROUND_SAMPLES = 2 * SAMPLE_RATE  // oldest 2 s = pre-event background
+        // Fraction of background samples that are "active" (above noise floor) to consider noisy
+        private const val PRE_EVENT_NOISY_FRACTION = 0.45f
+        // Linear amplitude threshold for "active" sample (≈ −33 dBFS for 16-bit audio)
+        private const val PRE_EVENT_ACTIVE_AMPLITUDE = 1500
+
         /**
          * Returns `true` if [ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE] should be used
          * when calling [startForeground] for the given [state].
@@ -380,6 +388,8 @@ class MonitoringForegroundService : Service() {
         val noisyRecoverFraction = 0.30f   // <30% non-silent → resume
         val noiseWindow = ArrayDeque<Boolean>(noiseWindowSize)
         val isAmbientNoisyRef = java.util.concurrent.atomic.AtomicBoolean(false)
+        var quietRecoveryFrames = 0
+        val quietRecoveryThreshold = 750  // 15 s at ~20 ms/frame
 
         // Map from DetectionEvent.id → persisted CoughEvent.id for replacesId deduplication
         // (class-level field; retained across pipeline restarts within this service lifetime)
@@ -424,15 +434,27 @@ class MonitoringForegroundService : Service() {
                         noiseWindow.addLast(!wasSilent)
                         if (noiseWindow.size >= 50) { // need ≥ 1 s before judging (was 100 = 2 s)
                             val noisyFraction = noiseWindow.count { it }.toFloat() / noiseWindow.size
-                            val shouldBeNoisy = if (isAmbientNoisyRef.get()) {
-                                noisyFraction > noisyRecoverFraction   // hysteresis: stay noisy until quiet
+                            if (isAmbientNoisyRef.get()) {
+                                // Recovery path: require sustained quiet for 15 s before re-enabling
+                                if (noisyFraction <= noisyRecoverFraction) {
+                                    quietRecoveryFrames++
+                                    if (quietRecoveryFrames >= quietRecoveryThreshold) {
+                                        isAmbientNoisyRef.set(false)
+                                        quietRecoveryFrames = 0
+                                        serviceScope.launch {
+                                            stateHolder.updateState(MonitoringState.Active(ambientNoisy = false))
+                                        }
+                                    }
+                                } else {
+                                    quietRecoveryFrames = 0  // noise came back — reset the quiet counter
+                                }
                             } else {
-                                noisyFraction > noisyTriggerFraction   // trigger on sustained noise
-                            }
-                            if (shouldBeNoisy != isAmbientNoisyRef.get()) {
-                                isAmbientNoisyRef.set(shouldBeNoisy)
-                                serviceScope.launch {
-                                    stateHolder.updateState(MonitoringState.Active(ambientNoisy = isAmbientNoisyRef.get()))
+                                quietRecoveryFrames = 0
+                                if (noisyFraction > noisyTriggerFraction) {
+                                    isAmbientNoisyRef.set(true)
+                                    serviceScope.launch {
+                                        stateHolder.updateState(MonitoringState.Active(ambientNoisy = true))
+                                    }
                                 }
                             }
                         }
@@ -454,6 +476,20 @@ class MonitoringForegroundService : Service() {
 
                     // Ambient noise gate: sustained loud environment → suppress until quiet.
                     if (isAmbientNoisyRef.get()) return@collect
+
+                    // Pre-event quiet check: suppress FPs that occur in sustained noisy background
+                    val rb = ringBuffer
+                    if (rb != null) {
+                        val recentSamples = rb.readLast(PRE_EVENT_CHECK_SAMPLES)
+                        if (recentSamples.size >= PRE_EVENT_BACKGROUND_SAMPLES) {
+                            val backgroundSamples = recentSamples.copyOfRange(0, PRE_EVENT_BACKGROUND_SAMPLES)
+                            val activeFraction = backgroundSamples.count { kotlin.math.abs(it.toInt()) > PRE_EVENT_ACTIVE_AMPLITUDE }.toFloat() / backgroundSamples.size
+                            if (activeFraction > PRE_EVENT_NOISY_FRACTION) {
+                                Log.d(TAG, "pre_event_gate: suppressed event (background active=${"%.2f".format(activeFraction)})")
+                                return@collect
+                            }
+                        }
+                    }
 
                     // replacesId deduplication: soft-delete the superseded event before inserting
                     val replacesId = event.replacesId

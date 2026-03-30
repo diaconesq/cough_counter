@@ -322,52 +322,55 @@ private fun MonitoringRow(
     val isActive = state is MonitoringState.Active
     val isAmbientNoisy = (state as? MonitoringState.Active)?.ambientNoisy == true
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // Status icon: red disc when active, gray pause when stopped/blocked
-        Icon(
-            imageVector = if (isActive) Icons.Filled.FiberManualRecord else Icons.Filled.Pause,
-            contentDescription = if (isActive) "Monitoring active" else "Monitoring paused",
-            tint = if (isActive) Color(0xFFE53935) else Color(0xFF9E9E9E),
-            modifier = Modifier.size(20.dp),
-        )
-
-        // Start / Stop button — takes remaining space
-        if (isActive) {
-            OutlinedButton(
-                onClick = onStop,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("monitoring_toggle_button"),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.error,
-                ),
-            ) {
-                Text("Stop Monitoring")
-            }
-        } else {
-            Button(
-                onClick = onStart,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("monitoring_toggle_button"),
-            ) {
-                Text("Start Monitoring")
-            }
-        }
-
-        // Ambient noise badge — shown below buttons when environment is too loud
-        if (isAmbientNoisy) {
-            Text(
-                text = "🔇 Muted: noisy environment",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Status icon: red disc when active, gray pause when stopped/blocked
+            Icon(
+                imageVector = if (isActive) Icons.Filled.FiberManualRecord else Icons.Filled.Pause,
+                contentDescription = if (isActive) "Monitoring active" else "Monitoring paused",
+                tint = if (isActive) Color(0xFFE53935) else Color(0xFF9E9E9E),
+                modifier = Modifier.size(20.dp),
             )
+
+            // Start / Stop button — takes remaining space
+            if (isActive) {
+                OutlinedButton(
+                    onClick = onStop,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("monitoring_toggle_button"),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text("Stop Monitoring")
+                }
+            } else {
+                Button(
+                    onClick = onStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("monitoring_toggle_button"),
+                ) {
+                    Text("Start Monitoring")
+                }
+            }
         }
+
+        // Fixed-height status line — always occupies the same vertical space.
+        // Shows the noisy-env message when suppressing; blank otherwise.
+        Text(
+            text = if (isAmbientNoisy) "🔇 Muted: noisy environment" else "",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 32.dp, top = 2.dp),
+        )
     }
 }
 
