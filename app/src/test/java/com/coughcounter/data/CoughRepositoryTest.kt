@@ -296,6 +296,16 @@ class FakeCoughEventDao : CoughEventDao {
         return updated
     }
 
+    override suspend fun updateEventType(id: String, eventType: String, nowMs: Long): Int {
+        val idx = events.indexOfFirst { it.id == id && !it.isDeleted }
+        if (idx < 0) return 0
+        events[idx] = events[idx].copy(
+            eventType = EventType.valueOf(eventType),
+            updatedAtEpochMs = nowMs,
+        )
+        return 1
+    }
+
     override fun getEventsForExport(): Flow<List<CoughEvent>> =
         flowOf(events.filter { it.label != EventLabel.UNREVIEWED && !it.isDeleted })
 }

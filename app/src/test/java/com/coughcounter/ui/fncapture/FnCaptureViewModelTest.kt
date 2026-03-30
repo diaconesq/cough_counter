@@ -52,7 +52,7 @@ class FnCaptureViewModelTest {
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /** Creates a minimal 30-second WAV file containing [totalSamples] zero samples. */
-    private fun createFake30sWav(totalSamples: Int = 480_000): File {
+    private fun createFake30sWav(totalSamples: Int = 240_000): File {
         val file = tmpFolder.newFile("missed_cough_pending.wav")
         WavWriter.write(ShortArray(totalSamples), file)
         return file
@@ -247,7 +247,7 @@ class FnCaptureViewModelTest {
     fun `extractSubClip - mid-clip position produces 4s sub-clip`() =
         runTest(UnconfinedTestDispatcher()) {
             val vm = buildViewModel()
-            val wavFile = createFake30sWav(totalSamples = 480_000) // 30 s at 16 kHz
+            val wavFile = createFake30sWav(totalSamples = 240_000) // 30 s at 8 kHz
 
             val subClipPath = vm.extractSubClip(wavFile.absolutePath, markedMs = 15_000L)
 
@@ -255,8 +255,8 @@ class FnCaptureViewModelTest {
             val subClipFile = File(subClipPath!!)
             assertThat(subClipFile.exists()).isTrue()
 
-            // 4 s at 16 kHz = 64 000 samples; WAV = 44 header + 128 000 bytes of int16
-            val expectedDataBytes = 64_000 * 2
+            // 4 s at 8 kHz = 32 000 samples; WAV = 44 header + 64 000 bytes of int16
+            val expectedDataBytes = 32_000 * 2
             assertThat(subClipFile.length()).isEqualTo((44 + expectedDataBytes).toLong())
         }
 
@@ -264,15 +264,15 @@ class FnCaptureViewModelTest {
     fun `extractSubClip - position near start clamps to beginning`() =
         runTest(UnconfinedTestDispatcher()) {
             val vm = buildViewModel()
-            val wavFile = createFake30sWav(totalSamples = 480_000)
+            val wavFile = createFake30sWav(totalSamples = 240_000)
 
             val subClipPath = vm.extractSubClip(wavFile.absolutePath, markedMs = 500L) // 0.5 s
 
             assertThat(subClipPath).isNotNull()
             val subClipFile = File(subClipPath!!)
             assertThat(subClipFile.exists()).isTrue()
-            // Clamped to [0, (500+2000)*16 = 40000] → 40 000 samples
-            val expectedDataBytes = 40_000 * 2
+            // Clamped to [0, (500+2000)*8 = 20000] → 20 000 samples
+            val expectedDataBytes = 20_000 * 2
             assertThat(subClipFile.length()).isEqualTo((44 + expectedDataBytes).toLong())
         }
 
@@ -280,15 +280,15 @@ class FnCaptureViewModelTest {
     fun `extractSubClip - position near end clamps to clip length`() =
         runTest(UnconfinedTestDispatcher()) {
             val vm = buildViewModel()
-            val wavFile = createFake30sWav(totalSamples = 480_000)
+            val wavFile = createFake30sWav(totalSamples = 240_000)
 
             val subClipPath = vm.extractSubClip(wavFile.absolutePath, markedMs = 29_500L) // 29.5 s
 
             assertThat(subClipPath).isNotNull()
             val subClipFile = File(subClipPath!!)
             assertThat(subClipFile.exists()).isTrue()
-            // Clamped to [(29500-2000)*16=440000, 480000] → 40 000 samples
-            val expectedDataBytes = 40_000 * 2
+            // Clamped to [(29500-2000)*8=220000, 240000] → 20 000 samples
+            val expectedDataBytes = 20_000 * 2
             assertThat(subClipFile.length()).isEqualTo((44 + expectedDataBytes).toLong())
         }
 
@@ -390,4 +390,7 @@ class FakeCoughRepository : CoughRepository {
 
     override suspend fun getEventById(eventId: String): CoughEvent? =
         insertedEvents.firstOrNull { it.id == eventId }
+
+    override suspend fun updateEventType(eventId: String, newType: EventType): Result<Unit> =
+        Result.success(Unit)
 }

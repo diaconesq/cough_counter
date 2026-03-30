@@ -331,4 +331,7 @@ private class FakeCoughRepositoryForRetention : CoughRepository {
 
     override suspend fun getEventById(eventId: String): CoughEvent? =
         error("not used by retention")
+
+    override suspend fun updateEventType(eventId: String, newType: EventType): Result<Unit> =
+        error("not used by retention")
 }

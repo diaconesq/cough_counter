@@ -25,6 +25,7 @@ import com.coughcounter.data.repository.CoughRepository
 import com.coughcounter.detection.AudioCaptureEngine
 import com.coughcounter.detection.AudioSource
 import com.coughcounter.detection.DetectionCoordinator
+import com.coughcounter.detection.FeatureExtractor
 import com.coughcounter.domain.LatencyProbe
 import com.coughcounter.notification.MonitoringNotificationManager
 import dagger.hilt.android.AndroidEntryPoint
@@ -86,13 +87,13 @@ class MonitoringForegroundService : Service() {
         private const val HEARTBEAT_INTERVAL_MS = 60_000L
 
         // Audio format constants for mic availability check
-        private const val SAMPLE_RATE = 16_000
+        private const val SAMPLE_RATE = 8_000
 
-        /** Capacity of the PCM ring buffer: 30 seconds × 16 000 samples/s. */
-        private const val RING_BUFFER_CAPACITY_SAMPLES = 30 * 16_000   // 480 000
+        /** Capacity of the PCM ring buffer: 30 seconds × 8 000 samples/s. */
+        private const val RING_BUFFER_CAPACITY_SAMPLES = 30 * 8_000    // 240 000
 
-        /** Samples to capture per auto-detected event: 4 seconds × 16 000 samples/s. */
-        private const val SNIPPET_CAPTURE_SAMPLES = 4 * 16_000          // 64 000
+        /** Samples to capture per auto-detected event: 4 seconds × 8 000 samples/s. */
+        private const val SNIPPET_CAPTURE_SAMPLES = 4 * 8_000           // 32 000
 
         /**
          * Returns `true` if [ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE] should be used
@@ -143,12 +144,14 @@ class MonitoringForegroundService : Service() {
     @Inject
     lateinit var playbackSuppression: PlaybackSuppressionSignal
 
+    @Inject
+    lateinit var appPreferences: AppPreferences
+
     // Detection pipeline components — created fresh each service start
     private var audioCaptureEngine: AudioCaptureEngine? = null
     private var detectionCoordinator: DetectionCoordinator? = null
 
     /**
-     * 30-second PCM ring buffer. Allocated lazily in [startMonitoringPipeline] after
      * AudioRecord is confirmed to initialise successfully. Set to `null` if allocation fails
      * with [OutOfMemoryError] (no-clip mode — detection continues, snippets are skipped).
      */
@@ -163,6 +166,7 @@ class MonitoringForegroundService : Service() {
     private var pipelineJob: Job? = null
     private var recoveryJob: Job? = null
     private var heartbeatJob: Job? = null
+    private var scheduleResumeJob: Job? = null
 
     /**
      * Maps DetectionEvent.id → persisted CoughEvent.id for replacesId soft-delete deduplication.
@@ -315,6 +319,13 @@ class MonitoringForegroundService : Service() {
 
     @Suppress("MissingPermission") // checked in runPrechecksAndStartPipeline step 1
     private fun startMonitoringPipeline() {
+        // Opt 6: schedule check — if outside the monitoring window, defer and wait
+        if (!appPreferences.isWithinSchedule()) {
+            Log.d(TAG, "pipeline_deferred: outside monitoring schedule")
+            scheduleResumeAlarm()
+            return
+        }
+
         cancelPipelineJob()
         cancelHeartbeatJob()
 
@@ -334,7 +345,16 @@ class MonitoringForegroundService : Service() {
         val audioSource: AudioSource =
             ringBuffer?.let { RingBufferTapAudioSource(engine, it) } ?: engine
 
-        val coordinator = DetectionCoordinator(audioSource)
+        // Opt 8: audio source A/B test — MIC (default) or VOICE_RECOGNITION
+        val selectedAudioSource = if (appPreferences.useVoiceRecognition) {
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        } else {
+            MediaRecorder.AudioSource.MIC
+        }
+
+        // Create FeatureExtractor at service level so we can observe lastBufferWasSilent (Opt 7)
+        val featureExtractor = FeatureExtractor()
+        val coordinator = DetectionCoordinator(audioSource, featureExtractor)
         detectionCoordinator = coordinator
 
         // Record the start time so restart recovery can estimate the gap
@@ -349,12 +369,49 @@ class MonitoringForegroundService : Service() {
             }
         }
 
+        // Opt 7: thread-priority management — lower priority after sustained silence
+        var consecutiveSilentBuffers = 0
+        val silencePriorityThreshold = 25  // ~5 s at 50 buffers/sec (8 kHz / 160 samples)
+
         // Map from DetectionEvent.id → persisted CoughEvent.id for replacesId deduplication
         // (class-level field; retained across pipeline restarts within this service lifetime)
 
         pipelineJob = serviceScope.launch {
+            // Opt 6: schedule watcher — stop pipeline if schedule window closes
+            val scheduleWatcherJob = launch {
+                while (isActive) {
+                    delay(5 * 60 * 1000L) // check every 5 min
+                    if (!appPreferences.isWithinSchedule()) {
+                        Log.d(TAG, "pipeline_stopped: outside monitoring schedule")
+                        cancelPipelineJob()
+                        scheduleResumeAlarm()
+                        break
+                    }
+                }
+            }
+
             try {
-                coordinator.detectionFlow().collect { event ->
+                coordinator.detectionFlow(
+                    audioSource = selectedAudioSource,
+                    onBufferProcessed = { wasSilent ->
+                        // Opt 7: adjust thread priority after sustained silence
+                        if (wasSilent) {
+                            consecutiveSilentBuffers++
+                            if (consecutiveSilentBuffers == silencePriorityThreshold) {
+                                android.os.Process.setThreadPriority(
+                                    android.os.Process.THREAD_PRIORITY_BACKGROUND,
+                                )
+                            }
+                        } else {
+                            if (consecutiveSilentBuffers >= silencePriorityThreshold) {
+                                android.os.Process.setThreadPriority(
+                                    android.os.Process.THREAD_PRIORITY_DEFAULT,
+                                )
+                            }
+                            consecutiveSilentBuffers = 0
+                        }
+                    },
+                ).collect { event ->
                     val detectedAtMs = System.currentTimeMillis()
 
                     // Discard detections while the app is playing back a snippet clip so the
@@ -442,6 +499,29 @@ class MonitoringForegroundService : Service() {
                 // AudioRecord dead object or mic conflict at runtime
                 Log.w(TAG, "microphone_lost errorCode=MICROPHONE_UNAVAILABLE: ${e.message}")
                 handleMicLostDuringMonitoring()
+            } finally {
+                // Opt 7: restore normal thread priority when pipeline stops
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT)
+                scheduleWatcherJob.cancel()
+            }
+        }
+    }
+
+    /**
+     * Opt 6: polls every 5 minutes and calls [runPrechecksAndStartPipeline] once the
+     * monitoring schedule allows resumption. Any previously pending schedule-resume job is
+     * cancelled before launching a new one.
+     */
+    private fun scheduleResumeAlarm() {
+        scheduleResumeJob?.cancel()
+        scheduleResumeJob = serviceScope.launch {
+            while (isActive) {
+                delay(5 * 60 * 1000L)
+                if (appPreferences.isWithinSchedule()) {
+                    Log.d(TAG, "schedule_resume: within window, restarting pipeline")
+                    runPrechecksAndStartPipeline()
+                    break
+                }
             }
         }
     }
@@ -648,8 +728,13 @@ class MonitoringForegroundService : Service() {
             if (minBuf == AudioRecord.ERROR_BAD_VALUE || minBuf == AudioRecord.ERROR) {
                 return false
             }
+            val probeSource = if (appPreferences.useVoiceRecognition) {
+                MediaRecorder.AudioSource.VOICE_RECOGNITION
+            } else {
+                MediaRecorder.AudioSource.MIC
+            }
             val probe = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
+                probeSource,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -684,10 +769,16 @@ class MonitoringForegroundService : Service() {
         heartbeatJob = null
     }
 
+    private fun cancelScheduleResumeJob() {
+        scheduleResumeJob?.cancel()
+        scheduleResumeJob = null
+    }
+
     private fun cancelAllJobs() {
         cancelPipelineJob()
         cancelRecoveryJob()
         cancelHeartbeatJob()
+        cancelScheduleResumeJob()
         // Cancelling serviceJob cascades to all child coroutines, triggering AudioRecord.release()
         // in AudioCaptureEngine.audioFlow()'s finally block
         serviceScope.cancel()
@@ -768,7 +859,7 @@ class MonitoringForegroundService : Service() {
             val samples = rb.readLast(RING_BUFFER_CAPACITY_SAMPLES)
             val outFile = File(filesDir, "snippets/missed_cough_pending.wav")
             outFile.parentFile?.mkdirs()
-            if (WavWriter.write(samples, outFile)) {
+            if (WavWriter.write(samples, outFile, SAMPLE_RATE)) {
                 Log.d(TAG, "handleCaptureMissedCough: wrote ${samples.size} samples → ${outFile.absolutePath}")
                 missedCoughSignal.emit(outFile.absolutePath)
             } else {

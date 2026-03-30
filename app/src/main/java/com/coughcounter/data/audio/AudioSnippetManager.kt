@@ -60,7 +60,7 @@ open class AudioSnippetManager @Inject constructor(
     suspend fun writeClip(eventId: Long, samples: ShortArray): String? =
         withContext(Dispatchers.IO) {
             val file = clipFile(eventId)
-            if (WavWriter.write(samples, file)) {
+            if (WavWriter.write(samples, file, 8_000)) {
                 file.absolutePath
             } else {
                 Log.w(TAG, "WavWriter failed for eventId=$eventId")

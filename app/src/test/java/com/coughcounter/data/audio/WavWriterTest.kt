@@ -16,7 +16,7 @@ import java.nio.ByteOrder
  * JVM unit tests for [WavWriter].
  *
  * Verifies:
- * - 44-byte header written correctly (RIFF/WAVE, PCM, 16kHz, mono, 16-bit)
+ * - 44-byte header written correctly (RIFF/WAVE, PCM, 8kHz, mono, 16-bit)
  * - PCM data written little-endian after the header
  * - File size = 44 + numSamples * 2
  * - Empty sample array writes a valid, zero-data WAV
@@ -74,7 +74,7 @@ class WavWriterTest {
     }
 
     @Test
-    fun `fmt subchunk is correct for 16kHz mono 16-bit PCM`() {
+    fun `fmt subchunk is correct for 8kHz mono 16-bit PCM`() {
         val numSamples = 100
         WavWriter.write(ShortArray(numSamples), outputFile)
         val bytes = outputFile.readBytes()
@@ -83,8 +83,8 @@ class WavWriterTest {
         assertEquals(16, bytes.leInt(16))       // Subchunk1Size
         assertEquals(1.toShort(), bytes.leShort(20))   // AudioFormat = PCM
         assertEquals(1.toShort(), bytes.leShort(22))   // NumChannels = mono
-        assertEquals(16_000, bytes.leInt(24))   // SampleRate
-        assertEquals(32_000, bytes.leInt(28))   // ByteRate = 16000*1*2
+        assertEquals(8_000, bytes.leInt(24))    // SampleRate
+        assertEquals(16_000, bytes.leInt(28))   // ByteRate = 8000*1*2
         assertEquals(2.toShort(), bytes.leShort(32))   // BlockAlign = 1*2
         assertEquals(16.toShort(), bytes.leShort(34))  // BitsPerSample
     }

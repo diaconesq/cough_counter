@@ -8,11 +8,13 @@ import com.coughcounter.ui.dashboard.DashboardScreen
 import com.coughcounter.ui.export.ExportScreen
 import com.coughcounter.ui.fncapture.FnCaptureScreen
 import com.coughcounter.ui.history.HistoryScreen
+import com.coughcounter.ui.settings.SettingsScreen
 
 private const val ROUTE_DASHBOARD = "dashboard"
 private const val ROUTE_HISTORY = "history"
 private const val ROUTE_FN_CAPTURE = "fn_capture"
 private const val ROUTE_EXPORT = "export"
+private const val ROUTE_SETTINGS = "settings"
 
 /**
  * Root navigation graph.
@@ -38,6 +40,7 @@ fun AppNavigation() {
             DashboardScreen(
                 onNavigateToHistory = { navController.navigate(ROUTE_HISTORY) },
                 onNavigateToFnCapture = { navController.navigate(ROUTE_FN_CAPTURE) },
+                onNavigateToSettings = { navController.navigate(ROUTE_SETTINGS) },
             )
         }
         composable(ROUTE_HISTORY) {
@@ -53,6 +56,11 @@ fun AppNavigation() {
         }
         composable(ROUTE_EXPORT) {
             ExportScreen(
+                onNavigateBack = { navController.popBackStack() },
+            )
+        }
+        composable(ROUTE_SETTINGS) {
+            SettingsScreen(
                 onNavigateBack = { navController.popBackStack() },
             )
         }

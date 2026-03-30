@@ -24,14 +24,15 @@ object WavWriter {
     /**
      * Writes [samples] to [outputFile] as a valid WAV file.
      *
-     * @param samples     Raw PCM samples at 16 kHz, mono, 16-bit signed.
+     * @param samples     Raw PCM samples at 8 kHz, mono, 16-bit signed.
      * @param outputFile  Destination file; parent directories must already exist.
+     * @param sampleRate  Sample rate to embed in the WAV header (default 8 000 Hz).
      * @return `true` on success, `false` if an [IOException] was caught.
      */
-    fun write(samples: ShortArray, outputFile: File): Boolean {
+    fun write(samples: ShortArray, outputFile: File, sampleRate: Int = 8_000): Boolean {
         return try {
             FileOutputStream(outputFile).use { fos ->
-                writeWavHeader(fos, numSamples = samples.size)
+                writeWavHeader(fos, numSamples = samples.size, sampleRate = sampleRate)
                 val buf = ByteBuffer
                     .allocate(samples.size * BYTES_PER_SAMPLE)
                     .order(ByteOrder.LITTLE_ENDIAN)
@@ -72,7 +73,7 @@ object WavWriter {
     private fun writeWavHeader(
         out: FileOutputStream,
         numSamples: Int,
-        sampleRate: Int = 16_000,
+        sampleRate: Int = 8_000,
         numChannels: Short = 1,
         bitsPerSample: Short = 16,
     ) {

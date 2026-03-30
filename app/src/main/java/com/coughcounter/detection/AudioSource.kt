@@ -19,6 +19,12 @@ interface AudioSource {
      *
      * The flow should remain active until the collecting coroutine is cancelled, at which point
      * all underlying resources (e.g. [android.media.AudioRecord]) must be released.
+     *
+     * @param audioSource  Android [android.media.MediaRecorder.AudioSource] constant to use.
+     *   Defaults to [android.media.MediaRecorder.AudioSource.MIC]. Pass
+     *   [android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION] for the A/B test (Opt 8).
      */
-    fun audioFlow(): Flow<ShortArray>
+    fun audioFlow(
+        audioSource: Int = android.media.MediaRecorder.AudioSource.MIC,
+    ): Flow<ShortArray>
 }

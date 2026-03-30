@@ -10,12 +10,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -49,6 +53,7 @@ fun DashboardScreen(
     onNavigateToHistory: () -> Unit = {},
     onNavigateToBlockedDetail: () -> Unit = {},
     onNavigateToFnCapture: () -> Unit = {},
+    onNavigateToSettings: () -> Unit = {},
 ) {
     val coughCount by viewModel.coughCount.collectAsState()
     val throatClearCount by viewModel.throatClearCount.collectAsState()
@@ -60,7 +65,14 @@ fun DashboardScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("Cough Counter") })
+            TopAppBar(
+                title = { Text("Cough Counter") },
+                actions = {
+                    IconButton(onClick = onNavigateToSettings) {
+                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                    }
+                },
+            )
         },
         floatingActionButton = {
             if (isMonitoringActive) {

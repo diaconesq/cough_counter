@@ -51,5 +51,5 @@ class FakeAudioCaptureEngine : AudioSource {
         channel.close()
     }
 
-    override fun audioFlow(): Flow<ShortArray> = channel.receiveAsFlow()
+    override fun audioFlow(audioSource: Int): Flow<ShortArray> = channel.receiveAsFlow()
 }

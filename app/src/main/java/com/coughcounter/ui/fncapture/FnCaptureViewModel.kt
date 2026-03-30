@@ -48,8 +48,8 @@ class FnCaptureViewModel @Inject constructor(
     companion object {
         private const val TAG = "FnCaptureViewModel"
 
-        /** 16 kHz sample rate used throughout the audio pipeline. */
-        const val SAMPLE_RATE = 16_000
+        /** 8 kHz sample rate used throughout the audio pipeline. */
+        const val SAMPLE_RATE = 8_000
 
         /** Sub-clip half-duration: 2 000 ms on each side → 4 s total. */
         const val CLIP_HALF_DURATION_MS = 2_000L
@@ -203,7 +203,7 @@ class FnCaptureViewModel @Inject constructor(
                     file.parentFile,
                     "fn_capture_${System.currentTimeMillis()}.wav",
                 )
-                if (WavWriter.write(subClip, outFile)) outFile.absolutePath else null
+                if (WavWriter.write(subClip, outFile, SAMPLE_RATE)) outFile.absolutePath else null
             } catch (e: Exception) {
                 Log.w(TAG, "extractSubClip failed for path=$wavPath markedMs=$markedMs", e)
                 null

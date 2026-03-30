@@ -7,7 +7,7 @@ import kotlin.math.min
 /**
  * Frame-level DSP cough detection state machine.
  *
- * Processes a stream of [FrameFeatures] (one per 10 ms hop) and emits a [DetectionEvent] whenever
+ * Processes a stream of [FrameFeatures] (one per 20 ms hop) and emits a [DetectionEvent] whenever
  * a validated, confidence-scored cough candidate is found. Anti-duplicate suppression (suppression
  * window, merge window) is intentionally **not** applied here; that is delegated to
  * [DetectionCoordinator].
@@ -18,9 +18,9 @@ import kotlin.math.min
  *
  * All thresholds are sourced from thresholds.yaml (inlined as named constants below).
  *
- * @param hopMs  Duration of one hop in milliseconds (default 10 ms from thresholds.yaml).
+ * @param hopMs  Duration of one hop in milliseconds (default 20 ms from thresholds.yaml).
  */
-open class CoughDetector(private val hopMs: Float = 10f) {
+open class CoughDetector(private val hopMs: Float = 20f) {
 
     // -----------------------------------------------------------------------
     // Thresholds (thresholds.yaml)
@@ -33,9 +33,9 @@ open class CoughDetector(private val hopMs: Float = 10f) {
     private val zcrMax = 0.25f
 
     // Event collection
-    private val peakSearchWindowFrames = 8   // ceil(80 ms / 10 ms)
+    private val peakSearchWindowFrames = 4   // ceil(80 ms / 20 ms)
     private val endDropDb = 6.0f
-    private val decayLimitFrames = 40        // ceil(400 ms / 10 ms)
+    private val decayLimitFrames = 20        // ceil(400 ms / 20 ms)
 
     // Validation
     private val durationMsMin = 60f          // lowered from 120 → 60 ms (throat clear)

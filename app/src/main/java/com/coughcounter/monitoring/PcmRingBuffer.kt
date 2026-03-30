@@ -66,6 +66,6 @@ internal class RingBufferTapAudioSource(
     private val delegate: AudioSource,
     private val ringBuffer: PcmRingBuffer,
 ) : AudioSource {
-    override fun audioFlow(): Flow<ShortArray> =
-        delegate.audioFlow().onEach { samples -> ringBuffer.write(samples) }
+    override fun audioFlow(audioSource: Int): Flow<ShortArray> =
+        delegate.audioFlow(audioSource).onEach { samples -> ringBuffer.write(samples) }
 }

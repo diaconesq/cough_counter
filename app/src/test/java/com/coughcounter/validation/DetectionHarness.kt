@@ -31,11 +31,11 @@ data class Annotation(
  * WAV/PCM file reader.
  *
  * Supported audio formats:
- *   - WAV  (16-bit PCM mono 16 kHz, standard RIFF/WAVE header)
- *   - PCM  (raw 16-bit little-endian mono 16 kHz, no header)
+ *   - WAV  (16-bit PCM mono 8 kHz, standard RIFF/WAVE header)
+ *   - PCM  (raw 16-bit little-endian mono 8 kHz, no header)
  *
  * NOT supported: M4A/AAC. Convert with:
- *   ffmpeg -i input.m4a -ar 16000 -ac 1 -sample_fmt s16 output.wav
+ *   ffmpeg -i input.m4a -ar 8000 -ac 1 -sample_fmt s16 output.wav
  *
  * Usage:
  * ```kotlin
@@ -52,7 +52,7 @@ data class Annotation(
 class DetectionHarness(val config: HarnessConfig = HarnessConfig.load()) {
 
     // Audio constants (must match FeatureExtractor / thresholds.yaml framing section)
-    private val frameLength = 320  // frame_length_samples @ 16 kHz = 20 ms
+    private val frameLength = 160  // frame_length_samples @ 8 kHz = 20 ms
 
     // -------------------------------------------------------------------------
     // Public API
@@ -61,7 +61,7 @@ class DetectionHarness(val config: HarnessConfig = HarnessConfig.load()) {
     /**
      * Evaluate a recording file against its annotation CSV.
      *
-     * Parses WAV (16-bit PCM, mono, 16 kHz) or raw PCM (if WAV header absent/unrecognised).
+     * Parses WAV (16-bit PCM, mono, 8 kHz) or raw PCM (if WAV header absent/unrecognised).
      * Feeds samples through [FeatureExtractor] → [CoughDetector], then scores against annotations.
      *
      * @throws IllegalArgumentException if [audioFile] has an unsupported format (e.g. .m4a).
@@ -76,7 +76,7 @@ class DetectionHarness(val config: HarnessConfig = HarnessConfig.load()) {
     }
 
     /**
-     * Evaluate pre-loaded raw PCM frames (each [ShortArray] is a chunk of 16-bit mono 16 kHz
+     * Evaluate pre-loaded raw PCM frames (each [ShortArray] is a chunk of 16-bit mono 8 kHz
      * samples). Bypasses WAV file parsing — useful for injecting test data directly.
      *
      * Each chunk is fed into [FeatureExtractor.processBuffer]; the resulting [FrameFeatures] are
@@ -440,7 +440,7 @@ class DetectionHarness(val config: HarnessConfig = HarnessConfig.load()) {
             throw IllegalArgumentException(
                 "M4A format is not supported by the JVM-only harness. " +
                 "Convert to 16kHz mono WAV first: " +
-                "  ffmpeg -i \"${file.name}\" -ar 16000 -ac 1 -sample_fmt s16 \"${file.nameWithoutExtension}.wav\""
+                "  ffmpeg -i \"${file.name}\" -ar 8000 -ac 1 -sample_fmt s16 \"${file.nameWithoutExtension}.wav\""
             )
         }
         val bytes = file.readBytes()

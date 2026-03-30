@@ -1,5 +1,6 @@
 package com.coughcounter.detection
 
+import android.media.MediaRecorder
 import com.coughcounter.domain.EventType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -44,17 +45,26 @@ class DetectionCoordinator(
      * collection job to stop the microphone.
      *
      * Requires [android.Manifest.permission.RECORD_AUDIO].
+     *
+     * @param audioSource       Android audio source constant (Opt 8 A/B test).
+     * @param onBufferProcessed Optional callback invoked after each PCM buffer is processed.
+     *   Receives `true` when the buffer was entirely silent (silence gate triggered for all
+     *   frames), `false` otherwise. Used by the service for thread-priority management (Opt 7).
      */
     @Suppress("DEPRECATION") // RequiresPermission propagated from AudioCaptureEngine
-    fun detectionFlow(): Flow<DetectionEvent> = flow {
+    fun detectionFlow(
+        audioSource: Int = MediaRecorder.AudioSource.MIC,
+        onBufferProcessed: ((wasSilent: Boolean) -> Unit)? = null,
+    ): Flow<DetectionEvent> = flow {
         var frameIndex = 0
         var lastEvent: DetectionEvent? = null
 
         featureExtractor.reset()
         coughDetector.reset()
 
-        audioCaptureEngine.audioFlow().collect { samples ->
+        audioCaptureEngine.audioFlow(audioSource).collect { samples ->
             val frames = featureExtractor.processBuffer(samples)
+            onBufferProcessed?.invoke(featureExtractor.lastBufferWasSilent)
             for (features in frames) {
                 val candidate = coughDetector.processFrame(features, frameIndex)
                 frameIndex++

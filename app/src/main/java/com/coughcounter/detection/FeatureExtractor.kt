@@ -17,7 +17,7 @@ import kotlin.math.sqrt
  *
  * @property rmsDb  RMS energy converted to dBFS; computed on windowed samples.
  * @property zcr    Zero-crossing rate per sample; computed on **raw** (unwindowed) samples.
- * @property flux   Half-wave-rectified spectral flux normalised to [0, 1] range (257 bins).
+ * @property flux   Half-wave-rectified spectral flux normalised to [0, 1] range (129 bins).
  * @property ber    Band-energy ratio for the 500–2000 Hz band.
  */
 data class FrameFeatures(
@@ -35,27 +35,42 @@ data class FrameFeatures(
  * Stateful frame-level DSP feature extractor for the cough detection pipeline.
  *
  * Maintains an internal ring buffer so callers may feed arbitrary-length PCM chunks obtained
- * from [AudioCaptureEngine]. For each full 320-sample frame it computes [FrameFeatures] using
+ * from [AudioCaptureEngine]. For each full 160-sample frame it computes [FrameFeatures] using
  * the algorithms defined in dsp-spec.md §4.
  *
  * Parameters are read from thresholds.yaml (inlined as compile-time constants):
- *   - frame_length = 320 samples (20 ms @ 16 kHz)
- *   - hop_length   = 160 samples (10 ms @ 16 kHz)
- *   - n_fft        = 512
+ *   - frame_length = 160 samples (20 ms @ 8 kHz)
+ *   - hop_length   = 160 samples (20 ms @ 8 kHz)
+ *   - n_fft        = 256
  *   - sample_norm  = 32 768.0
  */
 class FeatureExtractor {
 
     // Framing constants (thresholds.yaml: framing / fft)
-    private val frameLength = 320
+    private val frameLength = 160
     private val hopLength = 160
-    private val nFft = 512
-    private val nBins = 257          // n_fft/2 + 1
-    private val bandLowBin = 16      // round(500 / 31.25)
-    private val bandHighBin = 64     // round(2000 / 31.25)
+    private val nFft = 256
+    private val nBins = 129          // n_fft/2 + 1
+    private val bandLowBin = 16      // round(500 / 31.25)  — unchanged: 8000/256 = 31.25 Hz/bin
+    private val bandHighBin = 64     // round(2000 / 31.25) — unchanged
     private val sampleNorm = 32768f
     private val rmsFloor = 1e-9f
     private val energyEpsilon = 1e-12f
+
+    /**
+     * RMS amplitude below which a frame is treated as silence; FFT is skipped. ~-36 dBFS.
+     * Optimisation 1: silence gate avoids expensive FFT computation for quiet frames.
+     */
+    private val silenceRmsThreshold = 0.018f
+
+    /**
+     * Exposed for callers to check whether ALL frames in the most recent [processBuffer] call
+     * were silent (i.e. the FFT was skipped for every frame in that buffer).
+     * Used by [com.coughcounter.monitoring.MonitoringForegroundService] to lower thread priority
+     * after a sustained silence (Optimisation 7).
+     */
+    var lastBufferWasSilent: Boolean = false
+        private set
 
     // Hann window, precomputed once
     private val hannWindow: FloatArray = FloatArray(frameLength) { i ->
@@ -70,10 +85,14 @@ class FeatureExtractor {
     private var prevSpectrum = FloatArray(nBins) { 0f }
 
     /**
-     * Feed raw PCM samples (int16, 16 kHz mono) into the extractor.
+     * Feed raw PCM samples (int16, 8 kHz mono) into the extractor.
      *
      * Returns one [FrameFeatures] per complete hop. For an input of N samples this produces
      * `floor((N + buffered) / hopLength)` features, capped by available full frames.
+     *
+     * Optimisation 1 (silence gate): when a frame's RMS is below [silenceRmsThreshold] the
+     * expensive Hann windowing + FFT is skipped and a zero-valued [FrameFeatures] is returned
+     * for that frame instead.  Ring-buffer state is still advanced correctly.
      *
      * @param rawPcm  Raw 16-bit PCM samples from AudioRecord.
      */
@@ -86,11 +105,32 @@ class FeatureExtractor {
         for (i in rawPcm.indices) combined[bufferedSamples + i] = rawPcm[i] / sampleNorm
 
         var pos = 0
+        var allSilent = true
         while (pos + frameLength <= combined.size) {
+            // Opt 1 — quick RMS check: skip FFT for silent frames
+            var sumSq = 0f
+            for (i in pos until pos + frameLength) {
+                val s = combined[i]
+                sumSq += s * s
+            }
+            val frameRms = sqrt(sumSq / frameLength)
+
+            if (frameRms < silenceRmsThreshold) {
+                // Silent frame: emit cheap FrameFeatures, advance buffer position, skip FFT
+                val rmsDb = if (frameRms > rmsFloor) (20f * log10(frameRms)) else -96f
+                result.add(FrameFeatures(rmsDb = rmsDb, zcr = 0f, flux = 0f, ber = 0f))
+                pos += hopLength
+                continue
+            }
+
+            allSilent = false
             val raw = combined.copyOfRange(pos, pos + frameLength)
             result.add(extractFrame(raw))
             pos += hopLength
         }
+
+        // Update silence flag: true only when at least one frame was processed and all were silent
+        lastBufferWasSilent = allSilent && result.isNotEmpty()
 
         // Keep remaining samples in ring buffer
         val remaining = combined.size - pos
@@ -105,6 +145,7 @@ class FeatureExtractor {
         ringBuffer.fill(0f)
         bufferedSamples = 0
         prevSpectrum = FloatArray(nBins) { 0f }
+        lastBufferWasSilent = false
     }
 
     // ---------------------------------------------------------------------------
