@@ -1,6 +1,9 @@
 package com.coughcounter.ui.history
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -365,20 +368,48 @@ internal fun SwipeToDeleteEventItem(
             }
         },
     ) {
+        // Animate the background tint alpha: 0.3 when prominent, 0.0 when not
+        val prominenceAlpha by animateFloatAsState(
+            targetValue = if (isProminent) 0.30f else 0.0f,
+            animationSpec = tween(durationMillis = 1500, easing = LinearEasing),
+            label = "prominence_alpha",
+        )
+
+        // Animate the "Recent" badge alpha: 1.0 when prominent, 0.0 when not
+        val badgeAlpha by animateFloatAsState(
+            targetValue = if (isProminent) 1.0f else 0.0f,
+            animationSpec = tween(durationMillis = 1000, easing = LinearEasing),
+            label = "badge_alpha",
+        )
+
         Surface(
-            color = if (isProminent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                    else MaterialTheme.colorScheme.surface,
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = prominenceAlpha),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column {
-                if (timeSinceLabel != null) {
-                    Text(
-                        text = timeSinceLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 16.dp, top = 6.dp),
-                    )
+                // "Recent" badge + time-since on same row, fades independently
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = if (badgeAlpha > 0.01f) 6.dp else 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (badgeAlpha > 0.01f) {
+                        Text(
+                            text = "Recent",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = badgeAlpha),
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (timeSinceLabel != null) {
+                            Text(
+                                text = "· $timeSinceLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = badgeAlpha),
+                            )
+                        }
+                    }
                 }
                 EventItem(
                     event = event,

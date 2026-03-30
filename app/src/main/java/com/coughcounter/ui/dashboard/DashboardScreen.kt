@@ -113,20 +113,17 @@ fun DashboardScreen(
     val playbackState by historyViewModel.snippetPlaybackState.collectAsStateWithLifecycle()
     val waveforms by historyViewModel.snippetWaveforms.collectAsStateWithLifecycle()
 
-    // Live ticker for "time since" label on most recent event
+    // Live ticker for "time since" label on recent events
     var currentTimeMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val mostRecentEvent = events.maxByOrNull { it.detectedAtEpochMs }
-    val mostRecentIsRecent = mostRecentEvent != null &&
-        (currentTimeMs - mostRecentEvent.detectedAtEpochMs) < 3 * 60 * 1000L
+    val recentThresholdMs = 3 * 60 * 1000L
+    val anyRecentEvent = events.any { currentTimeMs - it.detectedAtEpochMs < recentThresholdMs }
 
-    LaunchedEffect(mostRecentEvent?.id) {
+    // Keep ticker alive as long as any event is recent
+    LaunchedEffect(events.map { it.id }) {
         while (true) {
             delay(1_000L)
             currentTimeMs = System.currentTimeMillis()
-            // Stop ticking once the event is no longer "recent"
-            if (mostRecentEvent == null ||
-                System.currentTimeMillis() - mostRecentEvent.detectedAtEpochMs >= 3 * 60 * 1000L
-            ) break
+            if (events.none { System.currentTimeMillis() - it.detectedAtEpochMs < recentThresholdMs }) break
         }
     }
 
@@ -297,7 +294,7 @@ fun DashboardScreen(
                         .testTag("events_list"),
                 ) {
                     items(events, key = { it.id }) { event ->
-                        val isProminent = mostRecentIsRecent && event.id == mostRecentEvent?.id
+                        val isProminent = currentTimeMs - event.detectedAtEpochMs < recentThresholdMs
                         val agoLabel = if (isProminent) timeSinceLabel(event.detectedAtEpochMs, currentTimeMs) else null
                         SwipeToDeleteEventItem(
                             event = event,
