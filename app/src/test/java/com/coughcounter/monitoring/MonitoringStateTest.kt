@@ -17,7 +17,7 @@ class MonitoringStateTest {
 
     @Test
     fun `Active equals Active`() {
-        assertThat(MonitoringState.Active).isEqualTo(MonitoringState.Active)
+        assertThat(MonitoringState.Active()).isEqualTo(MonitoringState.Active())
     }
 
     @Test
@@ -27,7 +27,7 @@ class MonitoringStateTest {
 
     @Test
     fun `Active does not equal Stopped`() {
-        assertThat(MonitoringState.Active).isNotEqualTo(MonitoringState.Stopped)
+        assertThat(MonitoringState.Active()).isNotEqualTo(MonitoringState.Stopped)
     }
 
     @Test
@@ -37,7 +37,7 @@ class MonitoringStateTest {
             errorCode = "PERMISSION_DENIED_AUDIO",
             recoveryAction = RecoveryAction("Grant Permission", null),
         )
-        assertThat(blocked).isNotEqualTo(MonitoringState.Active)
+        assertThat(blocked).isNotEqualTo(MonitoringState.Active())
     }
 
     @Test

@@ -14,6 +14,7 @@ import javax.inject.Singleton
  *  - `schedule_start_hour`  — hour (0–23) when monitoring should START (default 7)
  *  - `schedule_end_hour`    — hour (0–23) when monitoring should STOP  (default 23)
  *  - `use_voice_recognition`— A/B test: use VOICE_RECOGNITION audio source (default false)
+ *  - `detection_sound`      — chime style on detection: "none"|"soft"|"chime"|"loud" (default "soft")
  */
 @Singleton
 class AppPreferences @Inject constructor(
@@ -40,6 +41,19 @@ class AppPreferences @Inject constructor(
     var useVoiceRecognition: Boolean
         get() = prefs.getBoolean("use_voice_recognition", false)
         set(v) = prefs.edit().putBoolean("use_voice_recognition", v).apply()
+
+    /** True after the first-ever auto-start fires; prevents re-triggering on subsequent launches. */
+    var hasAutoStarted: Boolean
+        get() = prefs.getBoolean("has_auto_started", false)
+        set(v) = prefs.edit().putBoolean("has_auto_started", v).apply()
+
+    /**
+     * Detection chime style. One of: "none", "soft", "chime", "loud".
+     * Default "soft" — single pip at audible volume.
+     */
+    var detectionSound: String
+        get() = prefs.getString("detection_sound", "soft") ?: "soft"
+        set(v) = prefs.edit().putString("detection_sound", v).apply()
 
     /**
      * Returns true if the current wall-clock hour is within the configured monitoring schedule.

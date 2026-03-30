@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,6 +42,7 @@ fun SettingsScreen(
     val startHour by viewModel.startHour.collectAsState()
     val endHour by viewModel.endHour.collectAsState()
     val useVoiceRecognition by viewModel.useVoiceRecognition.collectAsState()
+    val detectionSound by viewModel.detectionSound.collectAsState()
 
     Scaffold(
         topBar = {
@@ -142,6 +144,34 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
+            }
+
+            HorizontalDivider()
+
+            // ── Detection sound ───────────────────────────────────────────────
+            Text("Detection Sound", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "Chime played when a cough or throat-clear is detected.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val soundOptions = listOf(
+                "none"  to "None",
+                "soft"  to "Soft",
+                "chime" to "Chime",
+                "loud"  to "Loud",
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                soundOptions.forEach { (value, label) ->
+                    FilterChip(
+                        selected = detectionSound == value,
+                        onClick = { viewModel.setDetectionSound(value) },
+                        label = { Text(label) },
+                    )
+                }
             }
         }
     }

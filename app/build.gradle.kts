@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -7,6 +9,19 @@ plugins {
     alias(libs.plugins.kotlin.parcelize)
 }
 
+// ── Version management ────────────────────────────────────────────────────────
+// versionCode auto-increments on every preBuild (see task below).
+// versionName is managed manually in version.properties; bump semantics:
+//   patch (x.y.Z) — bug fixes, cosmetic changes
+//   minor (x.Y.0) — new features
+//   major (X.0.0) — architectural overhauls
+val versionPropsFile = rootProject.file("version.properties")
+val versionProps = Properties().apply {
+    if (versionPropsFile.exists()) load(versionPropsFile.inputStream())
+}
+val buildVersionCode = versionProps.getProperty("VERSION_CODE", "1").toInt()
+val buildVersionName = versionProps.getProperty("VERSION_NAME", "0.1.0")
+
 android {
     namespace = "com.coughcounter"
     compileSdk = 35
@@ -15,8 +30,8 @@ android {
         applicationId = "com.coughcounter"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = buildVersionCode
+        versionName = buildVersionName
 
         testInstrumentationRunner = "com.coughcounter.HiltTestRunner"
 
@@ -143,3 +158,43 @@ afterEvaluate {
     tasks.named("assembleRelease") { dependsOn("auditNetworkDeps") }
 }
 
+// ── Auto-increment versionCode on every build ─────────────────────────────────
+// Runs before preBuild so the incremented value is baked into every APK.
+tasks.register("incrementVersionCode") {
+    doFirst {
+        val props = Properties()
+        if (versionPropsFile.exists()) props.load(versionPropsFile.inputStream())
+        val next = props.getProperty("VERSION_CODE", "1").toInt() + 1
+        props.setProperty("VERSION_CODE", next.toString())
+        versionPropsFile.writer().use { props.store(it, null) }
+        println("versionCode → $next  (versionName=${props.getProperty("VERSION_NAME")})")
+    }
+}
+
+tasks.named("preBuild") { dependsOn("incrementVersionCode") }
+
+// ── Release notes gate (must pass before installing/deploying) ────────────────
+// Verifies that AboutDialog.kt contains a ReleaseNote entry for the current
+// VERSION_NAME. Runs automatically before installDebug/installRelease. Also call manually before adb install:
+//   ./gradlew validateReleaseNotes && adb install ...
+tasks.register("validateReleaseNotes") {
+    doLast {
+        val currentVersion = versionProps.getProperty("VERSION_NAME", "")
+        val aboutDialog = file("src/main/java/com/coughcounter/ui/about/AboutDialog.kt")
+        if (!aboutDialog.exists()) throw GradleException("AboutDialog.kt not found")
+        val pattern = Regex("""ReleaseNote\s*\(\s*"${Regex.escape(currentVersion)}"""")
+        if (!aboutDialog.readText().contains(pattern)) {
+            throw GradleException(
+                "DEPLOY BLOCKED: No release notes found for v$currentVersion in AboutDialog.kt.\n" +
+                "Add a ReleaseNote(\"$currentVersion\", listOf(...)) entry before deploying."
+            )
+        }
+        println("✓ Release notes confirmed for v$currentVersion")
+    }
+}
+
+afterEvaluate {
+    tasks.matching { it.name == "installDebug" || it.name == "installRelease" }.configureEach {
+        dependsOn("validateReleaseNotes")
+    }
+}

@@ -24,7 +24,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
@@ -34,8 +40,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -203,6 +207,9 @@ fun HistoryScreen(
                         .testTag("events_list"),
                 ) {
                     items(events, key = { it.id }) { event ->
+                        event.snippetPath?.let { path ->
+                            LaunchedEffect(event.id) { viewModel.preloadWaveform(event.id, path) }
+                        }
                         SwipeToDeleteEventItem(
                             event = event,
                             playbackState = playbackState,
@@ -477,35 +484,57 @@ fun EventItem(
                         style = MaterialTheme.typography.labelSmall,
                     )
                 },
+                modifier = Modifier.alpha(if (event.label == EventLabel.FALSE_POSITIVE) 0.38f else 1f),
             )
             Spacer(modifier = Modifier.weight(1f))
             if (!event.isDeleted) {
                 if (event.label == EventLabel.FALSE_NEGATIVE) {
-                    AssistChip(
-                        onClick = {},
-                        label = { Text("FN", style = MaterialTheme.typography.labelSmall) },
+                    // Non-interactive badge — clearly distinct from the interactive TP/FP buttons
+                    Text(
+                        text = "Manual",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(50),
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 } else {
                     val isTP = event.label == EventLabel.TRUE_POSITIVE
-                    FilterChip(
-                        selected = isTP,
-                        onClick = { onLabelEvent(event.id, EventLabel.TRUE_POSITIVE) },
-                        label = { Text("TP", style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = TpSelectedContainerColor,
-                            selectedLabelColor = TpSelectedLabelColor,
-                        ),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (isTP) TpBgColor else Color.Transparent)
+                            .clickable { onLabelEvent(event.id, EventLabel.TRUE_POSITIVE) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = "Mark true positive",
+                            tint = TpIconColor,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                     val isFP = event.label == EventLabel.FALSE_POSITIVE
-                    FilterChip(
-                        selected = isFP,
-                        onClick = { onLabelEvent(event.id, EventLabel.FALSE_POSITIVE) },
-                        label = { Text("FP", style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = FpSelectedContainerColor,
-                            selectedLabelColor = FpSelectedLabelColor,
-                        ),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (isFP) FpBgColor else Color.Transparent)
+                            .clickable { onLabelEvent(event.id, EventLabel.FALSE_POSITIVE) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Mark false positive",
+                            tint = FpIconColor,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }
@@ -525,10 +554,10 @@ fun EventItem(
     }
 }
 
-private val TpSelectedContainerColor = Color(0xFF388E3C)   // green-700
-private val TpSelectedLabelColor     = Color(0xFFFFFFFF)
-private val FpSelectedContainerColor = Color(0xFFC62828)   // red-800
-private val FpSelectedLabelColor     = Color(0xFFFFFFFF)
+private val TpIconColor = Color(0xFF388E3C)   // green-700 — always applied
+private val TpBgColor   = Color(0x22388E3C)   // green-700 at ~13% alpha — selected background
+private val FpIconColor = Color(0xFFC62828)   // red-800 — always applied
+private val FpBgColor   = Color(0x22C62828)   // red-800 at ~13% alpha — selected background
 
 // ── Snippet playback row ───────────────────────────────────────────────────────
 
@@ -639,7 +668,7 @@ private fun SnippetPlaybackRow(
                 else -> 0L
             }
 
-            if (waveform.isNotEmpty() && durationMs > 0L) {
+            if (waveform.isNotEmpty()) {
                 WaveformView(
                     bars = waveform,
                     progressMs = progressMs,

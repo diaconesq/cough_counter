@@ -25,6 +25,7 @@ import com.coughcounter.data.repository.CoughRepository
 import com.coughcounter.detection.AudioCaptureEngine
 import com.coughcounter.detection.AudioSource
 import com.coughcounter.detection.DetectionCoordinator
+import com.coughcounter.detection.DetectionZone
 import com.coughcounter.detection.FeatureExtractor
 import com.coughcounter.domain.LatencyProbe
 import com.coughcounter.notification.MonitoringNotificationManager
@@ -290,7 +291,7 @@ class MonitoringForegroundService : Service() {
         }
 
         // Step 4: startForeground() with Active notification
-        val activeState = MonitoringState.Active
+        val activeState = MonitoringState.Active()
         try {
             startForegroundNotification(activeState)
         } catch (e: Exception) {
@@ -373,6 +374,13 @@ class MonitoringForegroundService : Service() {
         var consecutiveSilentBuffers = 0
         val silencePriorityThreshold = 25  // ~5 s at 50 buffers/sec (8 kHz / 160 samples)
 
+        // Ambient noise gate: rolling window tracks fraction of non-silent frames
+        val noiseWindowSize = 150          // 3 s at 20 ms/frame (faster response)
+        val noisyTriggerFraction = 0.60f   // >60% non-silent → suppress (was 75%, too strict)
+        val noisyRecoverFraction = 0.30f   // <30% non-silent → resume
+        val noiseWindow = ArrayDeque<Boolean>(noiseWindowSize)
+        val isAmbientNoisyRef = java.util.concurrent.atomic.AtomicBoolean(false)
+
         // Map from DetectionEvent.id → persisted CoughEvent.id for replacesId deduplication
         // (class-level field; retained across pipeline restarts within this service lifetime)
 
@@ -410,6 +418,24 @@ class MonitoringForegroundService : Service() {
                             }
                             consecutiveSilentBuffers = 0
                         }
+
+                        // Ambient noise gate: rolling window of non-silent frames
+                        if (noiseWindow.size >= noiseWindowSize) noiseWindow.removeFirst()
+                        noiseWindow.addLast(!wasSilent)
+                        if (noiseWindow.size >= 50) { // need ≥ 1 s before judging (was 100 = 2 s)
+                            val noisyFraction = noiseWindow.count { it }.toFloat() / noiseWindow.size
+                            val shouldBeNoisy = if (isAmbientNoisyRef.get()) {
+                                noisyFraction > noisyRecoverFraction   // hysteresis: stay noisy until quiet
+                            } else {
+                                noisyFraction > noisyTriggerFraction   // trigger on sustained noise
+                            }
+                            if (shouldBeNoisy != isAmbientNoisyRef.get()) {
+                                isAmbientNoisyRef.set(shouldBeNoisy)
+                                serviceScope.launch {
+                                    stateHolder.updateState(MonitoringState.Active(ambientNoisy = isAmbientNoisyRef.get()))
+                                }
+                            }
+                        }
                     },
                 ).collect { event ->
                     val detectedAtMs = System.currentTimeMillis()
@@ -417,6 +443,17 @@ class MonitoringForegroundService : Service() {
                     // Discard detections while the app is playing back a snippet clip so the
                     // microphone doesn't pick up the speaker output as a real cough.
                     if (playbackSuppression.isSuppressed) return@collect
+
+                    // Zone gate: only ACCEPT-zone events (confidence ≥ 0.65); REVIEW events
+                    // (0.45–0.65) are borderline and contribute the majority of false positives.
+                    if (event.zone != DetectionZone.ACCEPT) return@collect
+
+                    // External audio gate: phone actively playing music/podcasts/navigation → self-noise FP.
+                    val audioMgr = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    if (audioMgr.isMusicActive) return@collect
+
+                    // Ambient noise gate: sustained loud environment → suppress until quiet.
+                    if (isAmbientNoisyRef.get()) return@collect
 
                     // replacesId deduplication: soft-delete the superseded event before inserting
                     val replacesId = event.replacesId
@@ -572,8 +609,8 @@ class MonitoringForegroundService : Service() {
                         stopSelf()
                         return@launch
                     }
-                    stateHolder.updateState(MonitoringState.Active)
-                    updateNotification(MonitoringState.Active)
+                    stateHolder.updateState(MonitoringState.Active())
+                    updateNotification(MonitoringState.Active())
                     prefs.edit().putBoolean(PREF_MONITORING_WAS_ACTIVE, true).apply()
                     Log.d(TAG, "blocked_exited")
                     startMonitoringPipeline()
@@ -829,13 +866,21 @@ class MonitoringForegroundService : Service() {
      * Volume 45/100 and 80 ms duration keep it unobtrusive.
      */
     private fun playDetectionChime() {
+        val sound = appPreferences.detectionSound
+        if (sound == "none") return
         try {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             if (audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT) return
-            val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45)
-            toneGen.startTone(ToneGenerator.TONE_SUP_PIP, 80)
+            val (tone, volume, durationMs) = when (sound) {
+                "soft"  -> Triple(ToneGenerator.TONE_SUP_PIP,        85,  120)
+                "chime" -> Triple(ToneGenerator.TONE_PROP_BEEP2,     90,  350)
+                "loud"  -> Triple(ToneGenerator.TONE_CDMA_ONE_MIN_BEEP, 100, 300)
+                else    -> Triple(ToneGenerator.TONE_SUP_PIP,        85,  120)
+            }
+            val toneGen = ToneGenerator(AudioManager.STREAM_RING, volume)
+            toneGen.startTone(tone, durationMs)
             serviceScope.launch {
-                delay(180L)
+                delay((durationMs + 150).toLong())
                 toneGen.release()
             }
         } catch (e: Exception) {

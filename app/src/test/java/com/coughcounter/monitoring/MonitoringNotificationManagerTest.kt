@@ -39,19 +39,19 @@ class MonitoringNotificationManagerTest {
 
     @Test
     fun `NotificationContent title is not blank for Active state`() {
-        val content = buildContent(MonitoringState.Active)
+        val content = buildContent(MonitoringState.Active())
         assertThat(content.title).isNotEmpty()
     }
 
     @Test
     fun `NotificationContent text is not blank for Active state`() {
-        val content = buildContent(MonitoringState.Active)
+        val content = buildContent(MonitoringState.Active())
         assertThat(content.text).isNotEmpty()
     }
 
     @Test
     fun `NotificationContent actionLabel is null for Active state`() {
-        val content = buildContent(MonitoringState.Active)
+        val content = buildContent(MonitoringState.Active())
         assertThat(content.actionLabel).isNull()
     }
 
@@ -138,7 +138,7 @@ class MonitoringNotificationManagerTest {
 
     @Test
     fun `Blocked content iconRes differs from Active iconRes`() {
-        val activeContent = buildContent(MonitoringState.Active)
+        val activeContent = buildContent(MonitoringState.Active())
         val blockedContent = buildContent(blockedState(BlockedReason.PERMISSION_DENIED_AUDIO))
         assertThat(activeContent.iconRes).isNotEqualTo(blockedContent.iconRes)
     }

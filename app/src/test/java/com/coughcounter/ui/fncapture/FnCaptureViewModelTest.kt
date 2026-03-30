@@ -8,6 +8,7 @@ import com.coughcounter.data.model.EventLabel
 import com.coughcounter.data.repository.CoughRepository
 import com.coughcounter.domain.EventType
 import com.coughcounter.monitoring.MissedCoughSignal
+import com.coughcounter.monitoring.PlaybackSuppressionSignal
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -64,6 +65,7 @@ class FnCaptureViewModelTest {
     ): FnCaptureViewModel = FnCaptureViewModel(
         repository = repository,
         missedCoughSignal = signal,
+        playbackSuppression = PlaybackSuppressionSignal(),
         ioDispatcher = testDispatcher,
     )
 

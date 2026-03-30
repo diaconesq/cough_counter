@@ -16,13 +16,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,6 +74,7 @@ import com.coughcounter.domain.toggle
 import com.coughcounter.monitoring.MonitoringForegroundService
 import com.coughcounter.monitoring.MonitoringState
 import com.coughcounter.ui.about.AboutDialog
+import com.coughcounter.ui.fncapture.FnCaptureSheet
 import com.coughcounter.ui.history.DailySummary
 import com.coughcounter.ui.history.DateSelectorRow
 import com.coughcounter.ui.history.DailySummaryRow
@@ -96,7 +97,6 @@ import kotlinx.coroutines.launch
 fun DashboardScreen(
     dashboardViewModel: DashboardViewModel = hiltViewModel(),
     historyViewModel: HistoryViewModel = hiltViewModel(),
-    onNavigateToFnCapture: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onNavigateToExport: () -> Unit = {},
 ) {
@@ -124,6 +124,12 @@ fun DashboardScreen(
         }
     }
 
+    // Auto-scroll to top when a new event appears at the head of the list
+    val eventsListState = rememberLazyListState()
+    LaunchedEffect(events.firstOrNull()?.id) {
+        if (events.isNotEmpty()) eventsListState.animateScrollToItem(0)
+    }
+
     val context = LocalContext.current
     val isMonitoringActive = monitoringState is MonitoringState.Active
     val snackbarHostState = remember { SnackbarHostState() }
@@ -131,6 +137,7 @@ fun DashboardScreen(
     var deletedEvent by remember { mutableStateOf<CoughEvent?>(null) }
     var overflowMenuExpanded by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var showFnSheet by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose { historyViewModel.stopSnippet() }
@@ -162,9 +169,6 @@ fun DashboardScreen(
             TopAppBar(
                 title = { Text("Cough Counter") },
                 actions = {
-                    IconButton(onClick = onNavigateToSettings) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
-                    }
                     IconButton(
                         onClick = { overflowMenuExpanded = true },
                         modifier = Modifier.testTag("dashboard_overflow_menu"),
@@ -175,6 +179,14 @@ fun DashboardScreen(
                         expanded = overflowMenuExpanded,
                         onDismissRequest = { overflowMenuExpanded = false },
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Settings") },
+                            onClick = {
+                                overflowMenuExpanded = false
+                                onNavigateToSettings()
+                            },
+                            modifier = Modifier.testTag("menu_settings"),
+                        )
                         DropdownMenuItem(
                             text = { Text("Export data") },
                             onClick = {
@@ -200,7 +212,7 @@ fun DashboardScreen(
                 ExtendedFloatingActionButton(
                     onClick = {
                         sendCaptureMissedCoughIntent(context)
-                        onNavigateToFnCapture()
+                        showFnSheet = true
                     },
                     modifier = Modifier.testTag("fab_i_just_coughed"),
                 ) {
@@ -255,6 +267,7 @@ fun DashboardScreen(
                 }
             } else {
                 LazyColumn(
+                    state = eventsListState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -263,6 +276,9 @@ fun DashboardScreen(
                     items(events, key = { it.id }) { event ->
                         val isProminent = currentTimeMs - event.detectedAtEpochMs < recentThresholdMs
                         val agoLabel = if (isProminent) timeSinceLabel(event.detectedAtEpochMs, currentTimeMs) else null
+                        event.snippetPath?.let { path ->
+                            LaunchedEffect(event.id) { historyViewModel.preloadWaveform(event.id, path) }
+                        }
                         SwipeToDeleteEventItem(
                             event = event,
                             playbackState = playbackState,
@@ -291,6 +307,10 @@ fun DashboardScreen(
     if (showAboutDialog) {
         AboutDialog(onDismiss = { showAboutDialog = false })
     }
+
+    if (showFnSheet) {
+        FnCaptureSheet(onDismiss = { showFnSheet = false })
+    }
 }
 
 @Composable
@@ -300,6 +320,7 @@ private fun MonitoringRow(
     onStop: () -> Unit,
 ) {
     val isActive = state is MonitoringState.Active
+    val isAmbientNoisy = (state as? MonitoringState.Active)?.ambientNoisy == true
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -336,6 +357,16 @@ private fun MonitoringRow(
             ) {
                 Text("Start Monitoring")
             }
+        }
+
+        // Ambient noise badge — shown below buttons when environment is too loud
+        if (isAmbientNoisy) {
+            Text(
+                text = "🔇 Muted: noisy environment",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

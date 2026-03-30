@@ -35,8 +35,9 @@ class DetectionCoordinator(
     private val suppressionWindowMs = 1_000f
     private val mergeWindowMs = 800f
 
-    // Accept threshold mirror for zone re-computation during merge (thresholds.yaml §thresholds)
-    private val acceptThreshold = coughDetector.acceptThreshold
+    // Accept threshold mirrors for zone re-computation during merge (thresholds.yaml §thresholds)
+    private val coughAcceptThreshold get() = coughDetector.coughAcceptThreshold
+    private val throatClearAcceptThreshold get() = coughDetector.throatClearAcceptThreshold
 
     /**
      * Start the detection pipeline and return a cold [Flow] of validated [DetectionEvent]s.
@@ -159,11 +160,14 @@ class DetectionCoordinator(
         val onsetTimeS = minOf(a.onsetTimeS, b.onsetTimeS)
         val endTimeS = maxOf(a.endTimeS, b.endTimeS)
         val confidence = maxOf(a.confidence, b.confidence)
-        val zone = if (confidence >= acceptThreshold) DetectionZone.ACCEPT else DetectionZone.REVIEW
-        val durationMs = (endTimeS - onsetTimeS) * 1000f
-        val peakTimeS = if (a.confidence >= b.confidence) a.peakTimeS else b.peakTimeS
         // Inherit type from whichever event has higher confidence
         val type = if (a.confidence >= b.confidence) a.type else b.type
+        val zone = when (type) {
+            EventType.COUGH -> if (confidence >= coughAcceptThreshold) DetectionZone.ACCEPT else DetectionZone.REVIEW
+            EventType.THROAT_CLEAR -> if (confidence >= throatClearAcceptThreshold) DetectionZone.ACCEPT else DetectionZone.REVIEW
+        }
+        val durationMs = (endTimeS - onsetTimeS) * 1000f
+        val peakTimeS = if (a.confidence >= b.confidence) a.peakTimeS else b.peakTimeS
         return DetectionEvent(
             onsetTimeS = onsetTimeS,
             peakTimeS = peakTimeS,

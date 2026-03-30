@@ -10,6 +10,7 @@ import com.coughcounter.data.repository.CoughRepository
 import com.coughcounter.di.IoDispatcher
 import com.coughcounter.domain.EventType
 import com.coughcounter.monitoring.MissedCoughSignal
+import com.coughcounter.monitoring.PlaybackSuppressionSignal
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -42,6 +43,7 @@ import javax.inject.Inject
 class FnCaptureViewModel @Inject constructor(
     private val repository: CoughRepository,
     private val missedCoughSignal: MissedCoughSignal,
+    private val playbackSuppression: PlaybackSuppressionSignal,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
@@ -88,13 +90,33 @@ class FnCaptureViewModel @Inject constructor(
     /** Emits once after a successful save; the UI should navigate back on collection. */
     val savedEvent: SharedFlow<Unit> = _savedEvent.asSharedFlow()
 
+    private val _autoPlay = MutableSharedFlow<Long>(extraBufferCapacity = 1)
+
+    /**
+     * Emits a position (ms) when the UI should auto-start playback from that offset.
+     * Fired once after the waveform peak is located on first load.
+     */
+    val autoPlay: SharedFlow<Long> = _autoPlay.asSharedFlow()
+
     // ── Init: observe MissedCoughSignal ───────────────────────────────────────
 
     init {
         viewModelScope.launch {
             missedCoughSignal.missedCoughCaptured.collect { path ->
                 _wavPath.value = path
-                launch { _waveform.value = parseWaveform(path) }
+                launch {
+                    val bars = parseWaveform(path)
+                    _waveform.value = bars
+                    // Auto-seek to peak amplitude bar, offset 2 s earlier so the
+                    // cough onset is centred in the playback window.
+                    if (bars.isNotEmpty()) {
+                        val peakBar = bars.indexOf(bars.max())
+                        val msPerBar = CAPTURE_DURATION_MS / bars.size
+                        val startMs = (peakBar * msPerBar - 2000L).coerceAtLeast(0L)
+                        _markedPositionMs.value = startMs
+                        _autoPlay.tryEmit(startMs)
+                    }
+                }
             }
         }
     }
@@ -104,6 +126,17 @@ class FnCaptureViewModel @Inject constructor(
     /** Records the position (ms) the user tapped or scrubbed to on the timeline. */
     fun onPositionMarked(positionMs: Long) {
         _markedPositionMs.value = positionMs
+    }
+
+    /** Call when the in-screen MediaPlayer starts playing. */
+    fun onPlaybackStarted() { playbackSuppression.suppress() }
+
+    /** Call when the in-screen MediaPlayer pauses, stops, or is released. */
+    fun onPlaybackStopped() { playbackSuppression.resume() }
+
+    override fun onCleared() {
+        super.onCleared()
+        playbackSuppression.resume() // Safety: never leave suppression active after VM is gone
     }
 
     /**

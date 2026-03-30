@@ -31,6 +31,9 @@ class SettingsViewModel @Inject constructor(
     private val _useVoiceRecognition = MutableStateFlow(prefs.useVoiceRecognition)
     val useVoiceRecognition: StateFlow<Boolean> = _useVoiceRecognition.asStateFlow()
 
+    private val _detectionSound = MutableStateFlow(prefs.detectionSound)
+    val detectionSound: StateFlow<String> = _detectionSound.asStateFlow()
+
     fun setScheduleEnabled(v: Boolean) {
         _scheduleEnabled.value = v
         prefs.scheduleEnabled = v
@@ -49,5 +52,10 @@ class SettingsViewModel @Inject constructor(
     fun setUseVoiceRecognition(v: Boolean) {
         _useVoiceRecognition.value = v
         prefs.useVoiceRecognition = v
+    }
+
+    fun setDetectionSound(v: String) {
+        _detectionSound.value = v
+        prefs.detectionSound = v
     }
 }

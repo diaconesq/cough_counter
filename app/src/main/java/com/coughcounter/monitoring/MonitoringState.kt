@@ -11,7 +11,10 @@ package com.coughcounter.monitoring
 sealed class MonitoringState {
 
     /** Monitoring is running: AudioRecord is held and the detection pipeline is active. */
-    object Active : MonitoringState()
+    data class Active(
+        /** True while ambient noise is too high for reliable detection; detections are suppressed. */
+        val ambientNoisy: Boolean = false,
+    ) : MonitoringState()
 
     /**
      * Monitoring cannot run and is waiting for a user or environmental condition to be resolved.

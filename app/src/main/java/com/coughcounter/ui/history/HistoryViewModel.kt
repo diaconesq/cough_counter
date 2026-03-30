@@ -184,7 +184,11 @@ class HistoryViewModel @Inject constructor(
     fun updateEventType(eventId: String, newType: EventType) {
         viewModelScope.launch {
             repository.updateEventType(eventId, newType)
-            repository.updateEventLabel(eventId, EventLabel.TRUE_POSITIVE)
+            // Only auto-confirm as TP for detector events — Manual (FN) entries keep their label
+            val currentLabel = events.value.find { it.id == eventId }?.label
+            if (currentLabel != EventLabel.FALSE_NEGATIVE) {
+                repository.updateEventLabel(eventId, EventLabel.TRUE_POSITIVE)
+            }
         }
     }
 
@@ -199,6 +203,18 @@ class HistoryViewModel @Inject constructor(
      * Emits [SnippetPlaybackState.Loading] immediately, transitions to
      * [SnippetPlaybackState.Playing] once prepared.
      */
+
+    /** Pre-loads the waveform for [eventId] if not already cached. Safe to call repeatedly. */
+    fun preloadWaveform(eventId: String, snippetPath: String) {
+        if (_snippetWaveforms.value.containsKey(eventId)) return
+        viewModelScope.launch {
+            val bars = parseWaveform(snippetPath)
+            if (bars.isNotEmpty()) {
+                _snippetWaveforms.value = _snippetWaveforms.value + (eventId to bars)
+            }
+        }
+    }
+
     fun playSnippet(eventId: String, snippetPath: String) {
         viewModelScope.launch {
             releasePlayer()

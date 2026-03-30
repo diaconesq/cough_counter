@@ -9,6 +9,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.coughcounter.monitoring.BlockedReason
+import com.coughcounter.monitoring.MonitoringForegroundService
 import com.coughcounter.monitoring.MonitoringState
 import com.coughcounter.ui.MainActivity
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -90,6 +91,15 @@ class MonitoringNotificationManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
 
+        // Add "I Just Coughed" action button for active monitoring state
+        if (state is MonitoringState.Active) {
+            builder.addAction(
+                android.R.drawable.ic_btn_speak_now,
+                "I Just Coughed",
+                fnCaptureActionPendingIntent(),
+            )
+        }
+
         // Add action button for blocked states with a recovery deep-link
         if (state is MonitoringState.Blocked && content.actionLabel != null) {
             val actionIntent = buildActionPendingIntent(state)
@@ -150,6 +160,14 @@ class MonitoringNotificationManager @Inject constructor(
     // -----------------------------------------------------------------------
     // Pending intents
     // -----------------------------------------------------------------------
+
+    private fun fnCaptureActionPendingIntent(): PendingIntent {
+        val intent = Intent(context, MonitoringForegroundService::class.java).apply {
+            action = MonitoringForegroundService.ACTION_CAPTURE_MISSED_COUGH
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return PendingIntent.getService(context, 2, intent, flags)
+    }
 
     private fun mainActivityPendingIntent(): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {

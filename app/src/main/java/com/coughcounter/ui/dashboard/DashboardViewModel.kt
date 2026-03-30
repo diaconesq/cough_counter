@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.coughcounter.data.repository.CoughRepository
 import com.coughcounter.domain.EventType
+import com.coughcounter.monitoring.AppPreferences
 import com.coughcounter.monitoring.MonitoringController
 import com.coughcounter.monitoring.MonitoringState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -36,6 +37,7 @@ import javax.inject.Inject
 class DashboardViewModel @Inject constructor(
     private val repository: CoughRepository,
     private val monitoringController: MonitoringController,
+    private val appPreferences: AppPreferences,
 ) : ViewModel() {
 
     // -----------------------------------------------------------------------
@@ -45,6 +47,12 @@ class DashboardViewModel @Inject constructor(
     private val _today = MutableStateFlow(LocalDate.now())
 
     init {
+        // Auto-start monitoring on first ever launch
+        if (!appPreferences.hasAutoStarted) {
+            appPreferences.hasAutoStarted = true
+            monitoringController.startMonitoring()
+        }
+
         viewModelScope.launch {
             while (isActive) {
                 val now = LocalDate.now()

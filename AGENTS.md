@@ -51,6 +51,25 @@
 - See `docs/release/checklist.md` for the full pre-release gate checklist
 - Run 24-hour soak test per `docs/qa/soak-test-report-template.md` before any production release
 
+## Versioning Process (MUST FOLLOW ON EVERY BUILD/DEPLOY)
+- **version.properties** at repo root is the single source of truth for `VERSION_CODE` and `VERSION_NAME`.
+- **versionCode** auto-increments on every `preBuild` (Gradle task `incrementVersionCode`).
+  Never edit `VERSION_CODE` manually unless resetting after a failed/aborted build.
+- **versionName** follows semver — bump manually in `version.properties` before deploying:
+  - `patch` (x.y.**Z**) — bug fixes, cosmetic/UI tweaks
+  - `minor` (x.**Y**.0) — new user-visible features
+  - `major` (**X**.0.0) — architectural overhauls
+- **Before every deploy:**
+  1. Bump `VERSION_NAME` in `version.properties` if the change warrants it.
+  2. Add a `ReleaseNote("x.y.z", listOf(...))` entry to `AboutDialog.kt` for the new version.
+  3. **Preferred install path:** `./gradlew installDebug` — automatically validates release notes before installing (no manual gate step needed).
+  4. **If using `adb install` directly:** it bypasses the release-notes gate — always run `./gradlew validateReleaseNotes` manually first, then build and install: `./gradlew assembleDebug && adb install -r ...`
+- ADB install command (USB, Pixel 8 Pro):
+  ```powershell
+  $adb = "C:\Users\crist\AppData\Local\Microsoft\WinGet\Packages\Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe\platform-tools\adb.exe"
+  & $adb -s 38261FDJG00DVD install -r app\build\outputs\apk\debug\app-debug.apk
+  ```
+
 ## Detection Review & Labeling System (plan-20260329-debug)
 - **EventLabel enum**: UNREVIEWED / TRUE_POSITIVE / FALSE_POSITIVE / FALSE_NEGATIVE — stored as String in Room
 - **Snippet storage**: `filesDir/snippets/{eventId}.wav` — 16kHz mono int16, 4s per event. EXCLUDED from cloud-backup AND device-transfer in `data_extraction_rules.xml` (biometric audio)
@@ -114,7 +133,7 @@ $ADB = "C:\Users\crist\AppData\Local\Microsoft\WinGet\Packages\Google.PlatformTo
 # After placing .tflite in app/src/main/assets/ and building:
 & $ADB -s $DEVICE install -r app\build\outputs\apk\debug\app-debug.apk
 ```
-- Or use `.\gradlew installDebug` from repo root (re-installs without uninstalling — data preserved)
+- Or use `.\gradlew installDebug` from repo root (re-installs without uninstalling — data preserved; also auto-validates release notes)
 
 ### Target: soft throat clears
 - Primary FN problem: soft throat clears have low SNR, gradual onset (>150ms), low BER (<0.20)

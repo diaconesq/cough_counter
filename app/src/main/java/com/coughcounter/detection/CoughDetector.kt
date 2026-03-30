@@ -43,19 +43,17 @@ open class CoughDetector(private val hopMs: Float = 20f) {
     private val onsetRiseMsMax = 150f        // relaxed from 80 → 150 ms (throat clear profile)
 
     // Confidence scoring
-    private val weightPeakDb = 0.35f
-    private val weightFlux = 0.25f
-    private val weightBer = 0.20f
-    private val weightDuration = 0.20f
     private val s1Range = 12.0f
-    private val s2Range = 0.38f
+    private val s2Range = 0.53f              // ML-calibrated (was 0.38, flux range widened)
     private val s3Range = 0.55f              // maps [0.25, 0.80] → [0, 1]
-    private val durCentreMs = 380f           // (60 + 700) / 2
-    private val durHalfMs = 320f             // (700 - 60) / 2
+    private val durCentreMs = 600f           // ML: TP median duration
+    private val durHalfMs = 500f             // ML: wider range
 
-    // Accept/reject (thresholds.yaml §thresholds)
-    internal var acceptThreshold = 0.65f     // lowered from 0.72 → 0.65; mutable so harness can override
-    private val rejectThreshold = 0.45f      // lowered from 0.55 → 0.45
+    // Accept/reject — per-type, ML-calibrated (thresholds.yaml §thresholds)
+    internal var coughAcceptThreshold        = 0.63f  // ML-calibrated (was 0.65); mutable so harness can override
+    internal val coughRejectThreshold        = 0.45f
+    internal var throatClearAcceptThreshold  = 0.50f  // Softer events need lower bar; mutable so harness can override
+    internal val throatClearRejectThreshold  = 0.35f
 
     // Dual-profile classification (thresholds.yaml §throat_clear_profile)
     private val throatClearOnsetRiseMsMax = 80f   // cough profile boundary for onset
@@ -225,31 +223,37 @@ open class CoughDetector(private val hopMs: Float = 20f) {
             .subList(onsetIndex, min(peakIndex + 1, collectedFeatures.size))
             .maxOf { it.ber }
 
-        // Confidence scoring (dsp-spec.md §8)
-        val sPeakDb = ((peakSnrDb - minPeakDbAboveFloor) / s1Range).coerceIn(0f, 1f)
-        val sFlux = ((peakFlux - spectralFluxMin) / s2Range).coerceIn(0f, 1f)
-        val sBer = ((peakBer - berMin) / s3Range).coerceIn(0f, 1f)
-        val sDuration = (1f - abs(durationMs - durCentreMs) / durHalfMs).coerceIn(0f, 1f)
-        val confidence = weightPeakDb * sPeakDb +
-                weightFlux * sFlux +
-                weightBer * sBer +
-                weightDuration * sDuration
-
-        // Zone classification (dsp-spec.md §9.1)
-        val zone = when {
-            confidence >= acceptThreshold -> DetectionZone.ACCEPT
-            confidence >= rejectThreshold -> DetectionZone.REVIEW
-            else -> return null  // REJECT
-        }
-
         // Dual-profile classification (thresholds.yaml §throat_clear_profile, §7.4)
         // THROAT_CLEAR: gradual onset (> 80 ms) OR short duration with soft BER
+        // Must be determined BEFORE confidence so per-type weights can be applied.
         val type = if (onsetRiseMs > throatClearOnsetRiseMsMax ||
             (durationMs < throatClearDurationMsMax && peakBer < throatClearBerMax)
         ) {
             EventType.THROAT_CLEAR
         } else {
             EventType.COUGH
+        }
+
+        // Confidence scoring (dsp-spec.md §8)
+        val sPeakDb = ((peakSnrDb - minPeakDbAboveFloor) / s1Range).coerceIn(0f, 1f)
+        val sFlux = ((peakFlux - spectralFluxMin) / s2Range).coerceIn(0f, 1f)
+        val sBer = ((peakBer - berMin) / s3Range).coerceIn(0f, 1f)
+        val sDuration = (1f - abs(durationMs - durCentreMs) / durHalfMs).coerceIn(0f, 1f)
+        val confidence = when (type) {
+            EventType.COUGH -> {
+                // Coughs: high flux is the strongest discriminator (ML: 1.67x separation)
+                0.40f * sPeakDb + 0.35f * sFlux + 0.15f * sBer + 0.10f * sDuration
+            }
+            EventType.THROAT_CLEAR -> {
+                // Throat clears: softer onset, lower flux — weight SNR and BER more
+                0.35f * sPeakDb + 0.15f * sFlux + 0.30f * sBer + 0.20f * sDuration
+            }
+        }
+
+        // Zone classification (dsp-spec.md §9.1)
+        val zone = when (type) {
+            EventType.COUGH -> if (confidence >= coughAcceptThreshold) DetectionZone.ACCEPT else DetectionZone.REVIEW
+            EventType.THROAT_CLEAR -> if (confidence >= throatClearAcceptThreshold) DetectionZone.ACCEPT else DetectionZone.REVIEW
         }
 
         val hopSec = hopMs / 1000f

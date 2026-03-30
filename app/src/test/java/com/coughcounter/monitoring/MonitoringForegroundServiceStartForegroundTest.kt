@@ -38,7 +38,7 @@ class MonitoringForegroundServiceStartForegroundTest {
     @Test
     fun `Active state requires microphone service type`() {
         assertThat(
-            MonitoringForegroundService.requiresMicrophoneServiceType(MonitoringState.Active),
+            MonitoringForegroundService.requiresMicrophoneServiceType(MonitoringState.Active()),
         ).isTrue()
     }
 

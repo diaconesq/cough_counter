@@ -186,7 +186,8 @@ class DetectionHarness(val config: HarnessConfig = HarnessConfig.load()) {
 
         // Apply confidence-threshold override from config (Fix 1)
         config.minConfidenceOverride?.let { override ->
-            coughDetector.acceptThreshold = override.toFloat()
+            coughDetector.coughAcceptThreshold = override.toFloat()
+            coughDetector.throatClearAcceptThreshold = override.toFloat()
         }
 
         val events = mutableListOf<DetectionEvent>()
