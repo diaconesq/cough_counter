@@ -128,18 +128,11 @@ class HistoryViewModel @Inject constructor(
     }
 
     /**
-     * Re-inserts [event] as a MANUAL event (undo of a soft-delete).
-     * A new UUID is generated — the original row remains soft-deleted per the contract.
+     * Restores [event] by un-soft-deleting the original row, preserving its snippetPath and UUID.
      */
     fun undoDelete(event: CoughEvent) {
         viewModelScope.launch {
-            repository.insertEvent(
-                detectedAtEpochMs = event.detectedAtEpochMs,
-                source = CoughSource.MANUAL,
-                confidence = event.confidence,
-                note = event.note,
-                eventType = event.eventType,
-            )
+            repository.restoreEvent(event.id)
         }
     }
 

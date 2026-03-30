@@ -56,10 +56,17 @@ class SnippetRetentionManager @Inject constructor(
         val allClips = audioSnippetManager.listAllClips()
         val remaining = mutableListOf<java.io.File>()
 
+        // Do not prune files that belong to soft-deleted events (they may be restored via undo)
+        val softDeletedPaths = repository.getSoftDeletedSnippetPaths().toSet()
+
         // ── 1. Age policy ───────────────────────────────────────────────────
         for (clip in allClips) {
             if (clip.name == TEMP_FILE_NAME) {
                 remaining.add(clip) // never touched by retention
+                continue
+            }
+            if (clip.absolutePath in softDeletedPaths) {
+                remaining.add(clip) // protected: belongs to a soft-deleted event (undo window)
                 continue
             }
             if (clip.lastModified() < cutoffMs) {
@@ -81,6 +88,7 @@ class SnippetRetentionManager @Inject constructor(
         val excess = nonTemp.size - MAX_CLIPS
         if (excess > 0) {
             nonTemp.sortedBy { it.lastModified() }.take(excess).forEach { clip ->
+                if (clip.absolutePath in softDeletedPaths) return@forEach // protected: undo window
                 val eventId = clip.nameWithoutExtension.toLongOrNull()
                 if (eventId == null) {
                     Log.d(TAG, "count_prune: skipping non-eventId file ${clip.name}")

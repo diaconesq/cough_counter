@@ -36,6 +36,17 @@ interface CoughEventDao {
     )
     suspend fun softDelete(id: String, nowMs: Long): Int
 
+    /**
+     * Restores (un-soft-deletes) the event with the given [id].
+     * Returns the number of rows actually updated (0 = not found, 1 = restored).
+     */
+    @Query(
+        "UPDATE cough_events " +
+        "SET is_deleted = 0, updated_at_epoch_ms = :nowMs " +
+        "WHERE id = :id"
+    )
+    suspend fun restore(id: String, nowMs: Long): Int
+
     /** Returns the event row regardless of [CoughEvent.isDeleted] status, or null if not found. */
     @Query("SELECT * FROM cough_events WHERE id = :id")
     suspend fun getById(id: String): CoughEvent?
@@ -122,4 +133,12 @@ interface CoughEventDao {
         "ORDER BY detected_at_epoch_ms ASC"
     )
     fun getEventsForExport(): Flow<List<CoughEvent>>
+
+    /**
+     * Returns the absolute file paths of all soft-deleted events that have a snippet.
+     * Used by [com.coughcounter.data.audio.SnippetRetentionManager] to protect files that
+     * may still be restored via undo.
+     */
+    @Query("SELECT snippet_path FROM cough_events WHERE is_deleted = 1 AND snippet_path IS NOT NULL")
+    suspend fun getSoftDeletedSnippetPaths(): List<String>
 }

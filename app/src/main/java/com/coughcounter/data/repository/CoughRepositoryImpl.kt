@@ -231,6 +231,21 @@ class CoughRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun restoreEvent(eventId: String): Result<Unit> = safeDbOp {
+        transactionRunner {
+            val event = coughEventDao.getById(eventId) ?: return@transactionRunner
+            if (!event.isDeleted) return@transactionRunner  // already active, no-op
+            val nowMs = currentTimeMs()
+            coughEventDao.restore(eventId, nowMs)
+            val count = coughEventDao.countNonDeletedForDate(event.localDate, event.eventType.name)
+            check(count >= 0) { "Recount produced negative count for ${event.localDate}" }
+            dailyCountDao.upsertWithCount(DailyCount(event.localDate, event.eventType, count, nowMs))
+        }
+    }
+
+    override suspend fun getSoftDeletedSnippetPaths(): List<String> =
+        coughEventDao.getSoftDeletedSnippetPaths()
+
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private fun epochMsToLocalDate(epochMs: Long): String =

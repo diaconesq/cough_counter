@@ -164,4 +164,18 @@ interface CoughRepository {
      * @return [Result.success] on completion, or failure with [CoughCounterError.StorageWriteFailed].
      */
     suspend fun updateEventType(eventId: String, newType: EventType): Result<Unit>
+
+    /**
+     * Restores (un-soft-deletes) the event identified by [eventId] and recounts the affected
+     * daily aggregate. If the event is already active this is a no-op that returns [Result.success].
+     *
+     * @return [Result.success] on completion, or failure with [CoughCounterError.StorageWriteFailed].
+     */
+    suspend fun restoreEvent(eventId: String): Result<Unit>
+
+    /**
+     * Returns the absolute file paths of all soft-deleted events that have a snippet.
+     * Used by the retention manager to protect files that may still be restored via undo.
+     */
+    suspend fun getSoftDeletedSnippetPaths(): List<String>
 }
