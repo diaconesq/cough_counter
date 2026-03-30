@@ -244,7 +244,7 @@ fun HistoryScreen(
 // ── Date selector ──────────────────────────────────────────────────────────────
 
 @Composable
-private fun DateSelectorRow(
+internal fun DateSelectorRow(
     selectedDate: LocalDate,
     onDateSelected: (LocalDate) -> Unit,
 ) {
@@ -278,7 +278,7 @@ private fun DateSelectorRow(
 // ── Daily summary bar ──────────────────────────────────────────────────────────
 
 @Composable
-private fun DailySummaryRow(summary: DailySummary) {
+internal fun DailySummaryRow(summary: DailySummary) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth(),
@@ -313,7 +313,7 @@ private fun DailySummaryRow(summary: DailySummary) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SwipeToDeleteEventItem(
+internal fun SwipeToDeleteEventItem(
     event: CoughEvent,
     onDelete: () -> Unit,
     onClick: () -> Unit,
@@ -325,6 +325,8 @@ private fun SwipeToDeleteEventItem(
     onPauseSnippet: () -> Unit = {},
     onResumeSnippet: () -> Unit = {},
     onSeekSnippet: (Long) -> Unit = {},
+    isProminent: Boolean = false,
+    timeSinceLabel: String? = null,
 ) {
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -363,18 +365,35 @@ private fun SwipeToDeleteEventItem(
             }
         },
     ) {
-        EventItem(
-            event = event,
-            onClick = onClick,
-            playbackState = playbackState,
-            waveform = waveform,
-            onLabelEvent = onLabelEvent,
-            onEventTypeChange = onEventTypeChange,
-            onPlaySnippet = onPlaySnippet,
-            onPauseSnippet = onPauseSnippet,
-            onResumeSnippet = onResumeSnippet,
-            onSeekSnippet = onSeekSnippet,
-        )
+        Surface(
+            color = if (isProminent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                    else MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column {
+                if (timeSinceLabel != null) {
+                    Text(
+                        text = timeSinceLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 16.dp, top = 6.dp),
+                    )
+                }
+                EventItem(
+                    event = event,
+                    onClick = onClick,
+                    playbackState = playbackState,
+                    waveform = waveform,
+                    onLabelEvent = onLabelEvent,
+                    onEventTypeChange = onEventTypeChange,
+                    onPlaySnippet = onPlaySnippet,
+                    onPauseSnippet = onPauseSnippet,
+                    onResumeSnippet = onResumeSnippet,
+                    onSeekSnippet = onSeekSnippet,
+                )
+            }
+        }
     }
 }
 

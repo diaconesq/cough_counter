@@ -179,10 +179,12 @@ class HistoryViewModel @Inject constructor(
     /**
      * Changes the [EventType] of the event identified by [eventId].
      * Atomically recounts both daily_counts buckets for the affected date.
+     * Also auto-labels the event as [EventLabel.TRUE_POSITIVE] — changing the type confirms it's a real event.
      */
     fun updateEventType(eventId: String, newType: EventType) {
         viewModelScope.launch {
             repository.updateEventType(eventId, newType)
+            repository.updateEventLabel(eventId, EventLabel.TRUE_POSITIVE)
         }
     }
 

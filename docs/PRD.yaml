@@ -1,5 +1,5 @@
 prd_id: cough-counter-prd
-version: 0.3.0
+version: 0.4.0
 status: draft
 user_stories:
   - as_a: user
@@ -23,6 +23,15 @@ user_stories:
   - as_a: researcher
     i_want: to label detected events as TP or FP and export labeled data
     so_that: I can collect a training dataset to improve the detection model
+  - as_a: user
+    i_want: to see the full event history directly on the main screen without navigating away
+    so_that: I can monitor today's counts and review past events in one place
+  - as_a: user
+    i_want: to see the app version and release notes in an About dialog
+    so_that: I know what features are available and what has changed
+  - as_a: researcher
+    i_want: changing the event type to automatically mark an event as True Positive
+    so_that: type corrections implicitly confirm real events without a separate labeling step
 scope:
   in_scope:
     - Android app built with Kotlin using modular clean-ish architecture
@@ -113,6 +122,15 @@ features:
   - name: Validation Harness
     overview: Off-device JVM harness (DetectionHarness.kt) processes long annotated recordings, matches detections to ground-truth CSVs within ±500ms, and reports precision/recall/F1 per event type.
     status: complete
+  - name: Unified Dashboard + History
+    overview: History list merged directly into the Dashboard screen. DashboardScreen now embeds date selector, daily summary bar, and full event list (swipe-to-delete, label chips, snippet playback) below the counts section. HistoryScreen code is retained but no longer in the nav graph.
+    status: complete
+  - name: App Versioning & Release Notes
+    overview: About dialog accessible from the dashboard overflow menu. Displays current version (BuildConfig.VERSION_NAME) and a curated list of release notes per version.
+    status: complete
+  - name: EventType Change → Auto-TP Label
+    overview: When a user changes an event's EventType via the toggle chip, the event is automatically labeled as True Positive (EventLabel.TRUE_POSITIVE). Implemented in HistoryViewModel.updateEventType by calling repository.updateEventLabel(id, TRUE_POSITIVE) after repository.updateEventType.
+    status: complete
 state_machines:
   - name: MonitoringServiceLifecycle
     states:
@@ -197,6 +215,10 @@ decisions:
     rationale: Room TypeConverters apply only to entity fields, not @Query method parameters. Passing EventType.name avoids KAPT errors and keeps queries portable.
   - decision: Detection chime uses TONE_SUP_PIP at 80ms duration and 45% volume.
     rationale: TONE_PROP_BEEP at 100% volume was too harsh. TONE_SUP_PIP is a standard supervisory pip that is audible but unobtrusive.
+  - decision: Unified Dashboard+History screen injects DashboardViewModel and HistoryViewModel side-by-side via hiltViewModel().
+    rationale: Each hiltViewModel() call with a distinct ViewModel type returns an independent scoped instance. No architectural workaround needed; Hilt resolves them independently within the same NavBackStackEntry scope.
+  - decision: HistoryScreen composable and HistoryViewModel are retained in the codebase but not reachable from the nav graph.
+    rationale: The screen may be reused in future (e.g., modal sheet, tablet split-pane). Keeping it avoids unnecessary deletion and preserves the composable tree as reference.
 changes:
   - version: 0.1.0
     change: Initial draft PRD created from plan context, clarifications, and research highlights.
@@ -204,3 +226,11 @@ changes:
     change: Added EventType toggle, snippet capture/playback, TP/FP/FN labeling, export pipeline, playback suppression, validation harness, and FN Capture features. All features marked complete.
   - version: 0.3.0
     change: Added waveform visualization (60-bar Canvas, auto-seek to peak−2s, tap/drag scrub), resume-from-pause, seekSnippet. Updated snippet timing decision. Added architectural decisions for WAV format, Room @Query string params, playback suppression, and chime tuning.
+  - version: 0.4.0
+    change: |
+      Merged History into Dashboard screen (single unified screen, two ViewModels injected side-by-side).
+      Added About dialog with version number and curated release notes (accessible from overflow menu).
+      EventType toggle chip now auto-labels the event as True Positive.
+      Bumped versionCode to 4, versionName to 0.4.0.
+      HistoryScreen and ROUTE_HISTORY retained in codebase but removed from nav graph.
+      Added architectural decisions for unified screen ViewModel injection and HistoryScreen retention.
