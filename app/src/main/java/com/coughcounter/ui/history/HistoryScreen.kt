@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -454,45 +455,59 @@ fun EventItem(
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
             .testTag("event_item_${event.id}"),
     ) {
-        // ── Existing content row ───────────────────────────────────────────────
+        // ── Single compact row: time · type chip · spacer · label chips ────────
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = time,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.width(72.dp),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.width(64.dp),
             )
             AssistChip(
                 onClick = { onEventTypeChange(event.id, event.eventType.toggle()) },
                 label = {
                     Text(
-                        text = if (event.eventType == EventType.COUGH) "COUGH" else "THROAT CLEAR",
+                        text = if (event.eventType == EventType.COUGH) "Cough" else "Throat Clr",
                         style = MaterialTheme.typography.labelSmall,
                     )
                 },
             )
-            if (!event.note.isNullOrBlank()) {
-                Text(
-                    text = event.note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
+            Spacer(modifier = Modifier.weight(1f))
+            if (!event.isDeleted) {
+                if (event.label == EventLabel.FALSE_NEGATIVE) {
+                    AssistChip(
+                        onClick = {},
+                        label = { Text("FN", style = MaterialTheme.typography.labelSmall) },
+                    )
+                } else {
+                    val isTP = event.label == EventLabel.TRUE_POSITIVE
+                    FilterChip(
+                        selected = isTP,
+                        onClick = { onLabelEvent(event.id, EventLabel.TRUE_POSITIVE) },
+                        label = { Text("TP", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TpSelectedContainerColor,
+                            selectedLabelColor = TpSelectedLabelColor,
+                        ),
+                    )
+                    val isFP = event.label == EventLabel.FALSE_POSITIVE
+                    FilterChip(
+                        selected = isFP,
+                        onClick = { onLabelEvent(event.id, EventLabel.FALSE_POSITIVE) },
+                        label = { Text("FP", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = FpSelectedContainerColor,
+                            selectedLabelColor = FpSelectedLabelColor,
+                        ),
+                    )
+                }
             }
-        }
-
-        // ── Label chips (only for non-deleted events) ──────────────────────────
-        if (!event.isDeleted) {
-            LabelChipsRow(
-                event = event,
-                onLabelEvent = onLabelEvent,
-            )
         }
 
         // ── Snippet playback controls (only when a snippet path exists) ────────
@@ -510,65 +525,10 @@ fun EventItem(
     }
 }
 
-// ── Label chips row ────────────────────────────────────────────────────────────
-
 private val TpSelectedContainerColor = Color(0xFF388E3C)   // green-700
 private val TpSelectedLabelColor     = Color(0xFFFFFFFF)
 private val FpSelectedContainerColor = Color(0xFFC62828)   // red-800
 private val FpSelectedLabelColor     = Color(0xFFFFFFFF)
-
-@Composable
-private fun LabelChipsRow(
-    event: CoughEvent,
-    onLabelEvent: (String, EventLabel) -> Unit,
-) {
-    if (event.label == EventLabel.FALSE_NEGATIVE) {
-        // Non-interactive FN badge
-        Row(
-            modifier = Modifier.padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AssistChip(
-                onClick = {},
-                label = {
-                    Text(
-                        text = "FN (manual)",
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                },
-            )
-        }
-        return
-    }
-
-    Row(
-        modifier = Modifier.padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val isTP = event.label == EventLabel.TRUE_POSITIVE
-        FilterChip(
-            selected = isTP,
-            onClick = { onLabelEvent(event.id, EventLabel.TRUE_POSITIVE) },
-            label = { Text("✓ True", style = MaterialTheme.typography.labelSmall) },
-            colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = TpSelectedContainerColor,
-                selectedLabelColor = TpSelectedLabelColor,
-            ),
-        )
-
-        val isFP = event.label == EventLabel.FALSE_POSITIVE
-        FilterChip(
-            selected = isFP,
-            onClick = { onLabelEvent(event.id, EventLabel.FALSE_POSITIVE) },
-            label = { Text("✗ False", style = MaterialTheme.typography.labelSmall) },
-            colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = FpSelectedContainerColor,
-                selectedLabelColor = FpSelectedLabelColor,
-            ),
-        )
-    }
-}
 
 // ── Snippet playback row ───────────────────────────────────────────────────────
 

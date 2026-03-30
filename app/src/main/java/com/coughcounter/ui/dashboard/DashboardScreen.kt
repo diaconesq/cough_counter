@@ -101,9 +101,6 @@ fun DashboardScreen(
     onNavigateToExport: () -> Unit = {},
 ) {
     // Dashboard state
-    val coughCount by dashboardViewModel.coughCount.collectAsState()
-    val throatClearCount by dashboardViewModel.throatClearCount.collectAsState()
-    val total by dashboardViewModel.total.collectAsState()
     val monitoringState by dashboardViewModel.monitoringState.collectAsState()
 
     // History state
@@ -230,36 +227,6 @@ fun DashboardScreen(
                     onStart = { dashboardViewModel.startMonitoring() },
                     onStop = { dashboardViewModel.stopMonitoring() },
                 )
-                Text(
-                    text = "Today's Events",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    CountCard(
-                        label = "Coughs",
-                        count = coughCount,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("cough_count"),
-                    )
-                    CountCard(
-                        label = "Throat Clears",
-                        count = throatClearCount,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("throat_clear_count"),
-                    )
-                }
-                Text(
-                    text = "Total: $total",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.testTag("total_count"),
-                )
             }
 
             HorizontalDivider()
@@ -373,28 +340,7 @@ private fun MonitoringRow(
     }
 }
 
-@Composable
-private fun CountCard(
-    label: String,
-    count: Int,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            text = count.toString(),
-            style = MaterialTheme.typography.displaySmall,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
+
 
 private fun timeSinceLabel(detectedAtMs: Long, nowMs: Long): String? {
     val diffMs = nowMs - detectedAtMs

@@ -495,6 +495,10 @@ class MonitoringForegroundService : Service() {
                 )
                 updateNotification(stateHolder.state.value)
                 stopSelf()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Pipeline was cancelled intentionally (user pressed Stop or service is shutting
+                // down). This is NOT a mic error — do not enter blocked state.
+                throw e
             } catch (e: Exception) {
                 // AudioRecord dead object or mic conflict at runtime
                 Log.w(TAG, "microphone_lost errorCode=MICROPHONE_UNAVAILABLE: ${e.message}")
@@ -856,7 +860,18 @@ class MonitoringForegroundService : Service() {
             return
         }
         serviceScope.launch(Dispatchers.IO) {
-            val samples = rb.readLast(RING_BUFFER_CAPACITY_SAMPLES)
+            val actual = rb.readLast(RING_BUFFER_CAPACITY_SAMPLES)
+            // If monitoring just started the ring buffer may not be full yet.
+            // Prepend silence so the WAV is always exactly 30 s, keeping the real audio
+            // at the end (correct temporal order) and letting FnCaptureViewModel's
+            // 30-s-based position math work correctly in all cases.
+            val samples = if (actual.size < RING_BUFFER_CAPACITY_SAMPLES) {
+                ShortArray(RING_BUFFER_CAPACITY_SAMPLES).also {
+                    actual.copyInto(it, destinationOffset = RING_BUFFER_CAPACITY_SAMPLES - actual.size)
+                }
+            } else {
+                actual
+            }
             val outFile = File(filesDir, "snippets/missed_cough_pending.wav")
             outFile.parentFile?.mkdirs()
             if (WavWriter.write(samples, outFile, SAMPLE_RATE)) {
