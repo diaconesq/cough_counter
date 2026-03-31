@@ -669,10 +669,13 @@ private fun SnippetPlaybackRow(
             }
 
             if (waveform.isNotEmpty()) {
+                val isPlaying = playbackState is SnippetPlaybackState.Playing &&
+                    playbackState.eventId == event.id
                 WaveformView(
                     bars = waveform,
                     progressMs = progressMs,
                     durationMs = durationMs,
+                    isPlaying = isPlaying,
                     onSeek = onSeekSnippet,
                     modifier = Modifier.weight(1f),
                 )
@@ -699,6 +702,7 @@ private fun WaveformView(
     bars: List<Float>,
     progressMs: Long,
     durationMs: Long,
+    isPlaying: Boolean,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -708,21 +712,27 @@ private fun WaveformView(
         (progressMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
+    // Only consume touch/drag gestures for scrubbing when audio is actively playing.
+    // When idle the waveform is non-interactive so list scrolling works normally.
+    val scrubModifier = if (isPlaying && durationMs > 0L) {
+        Modifier.pointerInput(durationMs) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                val fraction = (down.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                onSeek((fraction * durationMs).toLong())
+                drag(down.id) { change ->
+                    change.consume()
+                    val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    onSeek((frac * durationMs).toLong())
+                }
+            }
+        }
+    } else Modifier
+
     Canvas(
         modifier = modifier
             .height(40.dp)
-            .pointerInput(durationMs) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    val fraction = (down.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    onSeek((fraction * durationMs).toLong())
-                    drag(down.id) { change ->
-                        change.consume()
-                        val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        onSeek((frac * durationMs).toLong())
-                    }
-                }
-            },
+            .then(scrubModifier),
     ) {
         if (bars.isEmpty()) return@Canvas
         val numBars = bars.size
